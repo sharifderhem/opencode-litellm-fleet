@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Health, VERSION, isNewer, maskSecrets, stateDir, logFile, updateAdvice, checkForUpdate, detectV1Capabilities, detectV2Capabilities, LOG_CAP_BYTES } from '../src/health.ts'
-import { anySignal, refreshIntervalMs, DEFAULT_REFRESH_MS } from '../src/gateway.ts'
+import { anySignal, retryDelayMs } from '../src/gateway.ts'
 import { legacyFeatures, withLegacyFeatures } from '../src/legacy-features.ts'
 import { startFeatures } from '../src/features.ts'
 import plugin from '../src/index.ts'
@@ -247,11 +247,9 @@ test('V1: update notice uses TUI toast when available and is silent without it',
   await sleep(30) // no toast API: must simply not throw
 })
 
-test('refresh interval defaults to one hour, option clamped to >=5 minutes', () => {
-  assert.equal(DEFAULT_REFRESH_MS, 3_600_000)
-  assert.equal(refreshIntervalMs(undefined), 3_600_000)
-  assert.equal(refreshIntervalMs({}), 3_600_000)
-  assert.equal(refreshIntervalMs({ refreshMinutes: 1 }), 3_600_000)
-  assert.equal(refreshIntervalMs({ refreshMinutes: 'x' }), 3_600_000)
-  assert.equal(refreshIntervalMs({ refreshMinutes: 15 }), 900_000)
+test('startup retry backoff is quick first and at most hourly', () => {
+  assert.equal(retryDelayMs(0), 1000)
+  assert.equal(retryDelayMs(5), 5000)
+  assert.equal(retryDelayMs(13), 3_600_000)
+  assert.equal(retryDelayMs(1000), 3_600_000)
 })

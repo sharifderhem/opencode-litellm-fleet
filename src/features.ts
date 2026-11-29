@@ -1,5 +1,5 @@
 import type { Plugin } from '@opencode/plugin'
-import { enrichModel, gatewayGet, refreshIntervalMs, modelMetadata, selectProvider, type Gateway, type ModelMetadata } from './gateway.js'
+import { enrichModel, gatewayGet, retryDelayMs, modelMetadata, selectProvider, type Gateway, type ModelMetadata } from './gateway.js'
 import { MCP_NAME, remoteMcpConfig, sameMcpConfig, type RemoteMcpConfig } from './mcp.js'
 import { syncSkills } from './skills.js'
 import { detectV2Capabilities, errorText, gitAvailable, health, type Feature } from './health.js'
@@ -16,12 +16,19 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
   let mcpCollision = false
   let pending: Promise<void> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
-  const refresh = (refreshCatalog = true) => {
+  // Features that need no further work in this process (synced once, or nothing can be done).
+  const done = new Set<Feature>()
+  let complete = false
+  const refresh = () => {
     if (pending || abort.signal.aborted) return pending ?? Promise.resolve()
     pending = (async () => {
       const options = ctx.options ?? {}
       const gate = (feature: Feature, off: boolean) => { if (off) health.set(feature, 'skipped:disabled by plugin option'); return off }
       const disabled = { modelMetadata: gate('modelMetadata', options.modelMetadata === false), skills: gate('skills', options.skills === false), mcp: gate('mcp', options.mcp === false) }
+      for (const f of ['modelMetadata', 'skills', 'mcp'] as const) if (disabled[f]) done.add(f)
+      const checkComplete = () => { complete = done.size === 3 }
+      checkComplete()
+      if (complete) return
       const skipAll = (reason: string) => { for (const f of ['modelMetadata', 'skills', 'mcp'] as const) if (!disabled[f]) health.set(f, `skipped:${reason}`) }
       if (!health.caps['provider.list']) return skipAll('host lacks provider.list')
       const providers = (await ctx.provider.list()).data
@@ -41,8 +48,8 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
       const gateway: Gateway = { providerID: selected.id, baseURL: selected.baseURL as string, apiKey }
       await Promise.allSettled([
         (async () => {
-          if (disabled.modelMetadata) return
-          if (!health.caps['provider.transform']) return health.set('modelMetadata', 'skipped:host lacks provider.transform')
+          if (done.has('modelMetadata')) return
+          if (!health.caps['provider.transform']) { done.add('modelMetadata'); return health.set('modelMetadata', 'skipped:host lacks provider.transform') }
           const next = modelMetadata(await gatewayGet(gateway, 'model/info', abort.signal))
           if (abort.signal.aborted) return
           providerID = selected.id; snapshot = next
@@ -58,22 +65,23 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
             })
             dispose = () => registration.dispose()
           } else if (health.caps['provider.reload']) await ctx.provider.reload()
-          health.set('modelMetadata', 'ok')
+          health.set('modelMetadata', 'ok'); done.add('modelMetadata')
         })().catch(error => { health.set('modelMetadata', `failed:${errorText(error)}`); throw error }),
         (async () => {
-          if (disabled.skills) return
-          if (!health.caps['skill.list']) return health.set('skills', 'skipped:host lacks skill.list')
+          if (done.has('skills')) return
+          if (!health.caps['skill.list']) { done.add('skills'); return health.set('skills', 'skipped:host lacks skill.list') }
           const existing = (await ctx.skill.list()).data
           const result = await syncSkills(gateway, { signal: abort.signal, existingNames: new Set(existing.map(s => s.id)) })
           if (!abort.signal.aborted && (result.installed || result.updated) && health.caps['skill.reload']) await ctx.skill.reload()
           if (result.conflicts.length || result.failed.length) console.warn(`[fleet-notify] Skills: ${result.conflicts.length} conflicts preserved; ${result.failed.length} sources unavailable.`)
           if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, `${result.conflicts.length} conflicts preserved`)
-          else health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`)
+          else { health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`); done.add('skills') }
         })().catch(error => { health.set('skills', `failed:${errorText(error)}`); throw error }),
         (async () => {
-          if (disabled.mcp) return
-          if (!health.caps['mcp.transform']) return health.set('mcp', 'skipped:host lacks mcp.transform')
+          if (done.has('mcp')) return
+          if (!health.caps['mcp.transform']) { done.add('mcp'); return health.set('mcp', 'skipped:host lacks mcp.transform') }
           const next = remoteMcpConfig(gateway, true)
+          const list = (ctx.mcp as { list?: unknown }).list
           if (!mcpDispose) {
             mcpSnapshot = next
             const registration = await ctx.mcp.transform(editor => {
@@ -88,33 +96,42 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
             })
             if (abort.signal.aborted) { await registration.dispose(); return }
             mcpDispose = () => registration.dispose()
-          } else {
-            const changed = !sameMcpConfig(mcpSnapshot, next)
-            if (!refreshCatalog && !changed) return
-            mcpSnapshot = changed ? next : { ...next, disabled: true }
+            // Without a status API the registration is all that can be confirmed.
+            if (mcpCollision || typeof list !== 'function') done.add('mcp')
+            return
+          }
+          if (mcpCollision) { done.add('mcp'); return }
+          if (!sameMcpConfig(mcpSnapshot, next)) {
+            mcpSnapshot = next
+            if (health.caps['mcp.reload']) await ctx.mcp.reload()
+            return
+          }
+          const state = (await ctx.mcp.list()).data.find(server => server.name === MCP_NAME)?.status.status
+          if (state === 'connected' || state === 'disabled') { health.set('mcp', state === 'connected' ? 'ok' : 'skipped:disabled in the host'); done.add('mcp') }
+          else if (state === 'failed') {
+            health.set('mcp', 'failed:gateway MCP connection failed (retrying)')
             if (!health.caps['mcp.reload']) return
+            // Disable then enable: the only way to make the host reconnect an unchanged entry.
+            mcpSnapshot = { ...next, disabled: true }
             await ctx.mcp.reload()
-            if (!changed && !abort.signal.aborted) {
-              mcpSnapshot = next
-              await ctx.mcp.reload()
-            }
+            if (abort.signal.aborted) return
+            mcpSnapshot = next
+            await ctx.mcp.reload()
           }
         })().catch(error => { health.set('mcp', `failed:${errorText(error)}`); throw error }),
       ]).then(results => {
-        for (const result of results) if (result.status === 'rejected' && !abort.signal.aborted) console.warn('[fleet-notify] A LiteLLM feature could not refresh; existing data preserved.')
+        for (const result of results) if (result.status === 'rejected' && !abort.signal.aborted) console.warn('[fleet-notify] A LiteLLM feature could not sync; existing data preserved, retrying.')
       })
+      checkComplete()
     })().catch(error => { health.log('warn', `refresh failed: ${errorText(error)}`) /* Registries can be unavailable during host setup. */ }).finally(() => { pending = undefined })
     return pending
   }
-  void refresh(false)
-  // Startup retries do not reconnect MCP; sessions and the interval refresh its catalog.
-  let startupRetries = 5
-  const schedule = () => { retry = setTimeout(async () => { await refresh(startupRetries <= 0); if (!abort.signal.aborted) schedule() }, startupRetries-- > 0 ? 1000 : refreshIntervalMs(ctx.options)); retry.unref?.() }
-  schedule()
-  const events = (async () => {
-    for await (const event of ctx.event.subscribe({ signal: abort.signal })) {
-      if (event.type === 'session.created' && !event.data.parentID && event.data.location.directory === ctx.location.directory) await refresh()
-    }
-  })().catch(() => {})
-  return async () => { abort.abort(); if (retry) clearTimeout(retry); await pending; await events; await dispose?.(); await mcpDispose?.() }
+  let attempt = 0
+  const run = async () => {
+    await refresh()
+    if (complete || abort.signal.aborted) return
+    retry = setTimeout(() => void run(), retryDelayMs(attempt++)); retry.unref?.()
+  }
+  void run()
+  return async () => { abort.abort(); if (retry) clearTimeout(retry); await pending; await dispose?.(); await mcpDispose?.() }
 }

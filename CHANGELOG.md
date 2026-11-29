@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- Skills, MCP and model metadata now sync **only at startup**. The periodic refresh and the
+  new-session refresh are removed, and the `refreshMinutes` option no longer exists (ignored).
+  Restart OpenCode to receive new skills, tools or a rotated key.
+- A feature that fails at startup (including a failed MCP connection) is retried with backoff,
+  at most hourly, until it succeeds once.
+- Notification polling is unchanged.
+
 ## 0.8.1
 
 - Background skills and MCP catalog refresh now runs every hour instead of every five minutes

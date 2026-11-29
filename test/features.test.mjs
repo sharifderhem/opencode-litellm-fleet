@@ -226,22 +226,56 @@ async function until(check, description) {
   throw new Error(`Timed out: ${description}`)
 }
 
-test('V2 refreshes the MCP catalog and applies gateway key rotation', async () => {
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+test('V2 registers once; new sessions and time do not re-sync', async () => {
   const fixture = v2Fixture({}, [['personal', { type: 'remote', url: 'https://personal.test/mcp' }]])
+  let lists = 0
+  fixture.ctx.mcp.list = async () => { lists++; return { data: [{ name: MCP_NAME, status: { status: 'connected' } }] } }
   const stop = startFeatures(fixture.ctx)
   try {
     await until(() => fixture.servers.has(MCP_NAME), 'V2 MCP registration')
     assert.equal(fixture.servers.get(MCP_NAME).url, 'https://gateway.test/prefix/mcp')
     assert.equal(fixture.servers.get('personal').url, 'https://personal.test/mcp')
-    assert.equal(fixture.reloads(), 0)
-    fixture.settings.apiKey = 'rotated'; fixture.emit()
-    await until(() => fixture.servers.get(MCP_NAME).headers['x-litellm-api-key'] === 'Bearer rotated', 'V2 key rotation')
-    assert.equal(fixture.reloads(), 1)
-    fixture.emit()
-    await until(() => fixture.reloads() === 3, 'unchanged MCP catalog refresh')
-    assert.equal(fixture.servers.get(MCP_NAME).headers['x-litellm-api-key'], 'Bearer rotated')
+    await sleep(1300); assert.equal(lists, 1)
+    fixture.emit(); await sleep(2300)
+    assert.equal(lists, 1); assert.equal(fixture.reloads(), 0)
   } finally { await stop() }
   assert.equal(fixture.disposed(), 1)
+})
+
+test('V2 reconnects a failed startup connection until it succeeds once, then stops', async () => {
+  const fixture = v2Fixture()
+  const states = ['failed', 'connected']; let lists = 0
+  fixture.ctx.mcp.list = async () => ({ data: [{ name: MCP_NAME, status: { status: states[Math.min(lists++, 1)] } }] })
+  const stop = startFeatures(fixture.ctx)
+  try {
+    await sleep(2600)
+    assert.equal(lists, 2); assert.equal(fixture.reloads(), 2)
+    assert.equal(fixture.servers.get(MCP_NAME).disabled, false)
+    await sleep(1500); assert.equal(lists, 2); assert.equal(fixture.reloads(), 2)
+  } finally { await stop() }
+})
+
+test('V1 reconnects only a failed MCP connection, then stops; sessions do not re-sync', async () => {
+  const states = ['failed', 'connected']; let checks = 0; let connects = 0
+  const data = await mkdtemp(join(tmpdir(), 'fleet-v1-'))
+  const previous = process.env.XDG_DATA_HOME; process.env.XDG_DATA_HOME = data
+  const client = { mcp: {
+    status: async () => ({ data: { [MCP_NAME]: { status: states[Math.min(checks++, 1)] } } }),
+    connect: async () => { connects++; return {} }, disconnect: async () => ({}),
+  } }
+  const hooks = await legacyFeatures({ directory: '/tmp', client }, { skills: false, modelMetadata: false })
+  try {
+    await hooks.config({ provider: { litellm: { options: { baseURL: gateway.baseURL, apiKey: gateway.apiKey } } } })
+    await sleep(2600); assert.equal(checks, 2); assert.equal(connects, 1)
+    await hooks.event?.({ event: { type: 'session.created' } })
+    await sleep(1500); assert.equal(checks, 2); assert.equal(connects, 1)
+  } finally {
+    await hooks.dispose()
+    if (previous === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = previous
+    await rm(data, { recursive: true, force: true })
+  }
 })
 
 test('V2 preserves developer MCP collisions and honors opt-out', async () => {

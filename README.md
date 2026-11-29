@@ -38,9 +38,11 @@ do not override the LiteLLM provider's credential.
 
 ### Additive skills sync
 
-- Sync the catalog visible to that key at startup, on new sessions, and every hour
-  (option `refreshMinutes`, default 60, minimum 5). Notification polling (about every 90 seconds)
-  is separate and unchanged. Skills live on the OpenCode server in
+- Sync the catalog visible to that key **at startup only**: restart OpenCode to receive new or
+  updated skills, MCP tools, model metadata or a rotated key. A feature that fails at startup is
+  retried with backoff (quick at first, then at most hourly) until it succeeds once. A long-running
+  desktop or `serve` process keeps what it loaded. Notification polling (about every 90 seconds)
+  is separate. Skills live on the OpenCode server in
   `$XDG_CONFIG_HOME/opencode/skills` (normally `~/.config/opencode/skills`).
 - Download the catalog's external sources without sending the LiteLLM key.
   Supported sources: public HTTPS GitHub/Git repositories, Git subdirectories,
@@ -75,9 +77,10 @@ do not override the LiteLLM provider's credential.
 - Existing OpenCode configuration is unchanged: no provider, model, plugin, or MCP
   edits are required, and saved config is never rewritten. A developer-owned
   `fleet-litellm` collision is preserved and logged instead of overwritten.
-- New sessions and the existing five-minute cycle refresh the managed connection
-  so newly permitted tools are discovered. Startup retries avoid reconnect loops.
-  V2 reconciles only this entry; V1 reconnects it through OpenCode's MCP API.
+- Newly permitted tools are discovered when OpenCode restarts. If the connection fails at
+  startup, the plugin reconnects it with backoff until it connects once. New sessions and
+  elapsed time do not trigger a refresh. V2 reconciles only this entry; V1 reconnects it
+  through OpenCode's MCP API.
 - Updating/reloading the plugin enables the feature by default. Set `mcp: false`
   in the existing plugin options to opt out. LiteLLM with no permitted MCP tools
   simply provides an empty catalog.
@@ -102,7 +105,7 @@ skipped. V2 context-tier pricing is preserved, and a model without a cost baseli
 needs all four prices (input/output/cache read/cache write) before a baseline can
 be created. V1 only writes valid complete cost/limit objects. The plugin cannot
 supply a context limit LiteLLM does not report. V1 metadata refreshes on project
-configuration reload; V2 also refreshes with the sync cycle.
+configuration reload; V2 loads it at startup.
 
 OpenCode's Context **Usage** remains context percentage and **Total Cost** remains
 session cost calculated by OpenCode. Pricing changes affect subsequent accounting;
@@ -126,7 +129,7 @@ actual embedded Node server. Set `OPENCODE_DESKTOP_APP` and
 
 The fixture requires OpenSSL. It makes no model calls and never uses a real key.
 It checks MCP connection, tool discovery, a harmless call, denied credentials,
-new-tool refresh, offline recovery, and byte-for-byte unchanged saved config.
+offline-at-startup recovery, no re-sync on new sessions, new tools after restart, and byte-for-byte unchanged saved config.
 
 ## Diagnostics and updates
 
@@ -239,7 +242,7 @@ V1's singular `plugin` configuration and tuple options on those hosts:
 
 The retained legacy path also removes three-display auto-acknowledgment and adds
 network deadlines. It still uses its original file bridge, credential resolution,
-and `fleet_ack` tool. MCP registration, dynamic refresh, denied credentials, and
+and `fleet_ack` tool. MCP registration, denied credentials, and
 offline recovery are exercised against the installed desktop's embedded V1 server.
 
 ## Protocol

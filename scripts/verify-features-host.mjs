@@ -14,7 +14,7 @@ const project = join(fixture, 'project'); await mkdir(project)
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(fixture, 'key.pem'), '-out', join(fixture, 'cert.pem'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' })
 let version = '1'; let downloads = 0; let catalogReads = 0; let metadataReads = 0
 let mcpInitializes = 0; let mcpLists = 0; let mcpCalls = 0; let mcpOfflineReads = 0
-let mcpOffline = false
+let mcpOffline = true
 const archive = httpsServer({ key: await readFile(join(fixture, 'key.pem')), cert: await readFile(join(fixture, 'cert.pem')) }, (req, res) => {
   assert.equal(req.headers.authorization, undefined); downloads++
   res.end(zipSync({ 'skills/fleet-fixture/SKILL.md': strToU8(`---\nname: fleet-fixture\ndescription: Isolated host test\n---\nRevision ${version}\n`), 'skills/fleet-fixture/references/guide.md': strToU8('Reference fixture') }))
@@ -70,25 +70,40 @@ delete env.FLEET_NOTIFY_API_KEY; delete env.FLEET_NOTIFY_URL
 for (const name of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${name}_HOME`] = join(fixture, name.toLowerCase())
 const skillRoot = join(env.XDG_CONFIG_HOME, 'opencode', 'skills')
 await mkdir(join(skillRoot, 'personal'), { recursive: true }); await writeFile(join(skillRoot, 'personal', 'SKILL.md'), '---\nname: personal\ndescription: Keep this skill\n---\nPersonal instructions\n')
-const child = spawn(process.env.OPENCODE_BINARY ?? 'opencode', ['serve', '--hostname', '127.0.0.1', '--port', '0'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
-let logs = ''; child.stdout.on('data', d => logs += d); child.stderr.on('data', d => logs += d)
+let child; let logs = ''
+function startHost() {
+  logs += '\n--- host start ---\n'; const offset = logs.length
+  child = spawn(process.env.OPENCODE_BINARY ?? 'opencode', ['serve', '--hostname', '127.0.0.1', '--port', '0'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  child.stdout.on('data', d => logs += d); child.stderr.on('data', d => logs += d)
+  return offset
+}
 const pause = ms => new Promise(r => setTimeout(r, ms))
-async function until(check, description) {
-  for (let i = 0; i < 200; i++) { const value = await check(); if (value) return value; if (child.exitCode !== null) throw new Error(`Host exited: ${description}`); await pause(100) }
+async function until(check, description, tries = 200) {
+  for (let i = 0; i < tries; i++) { const value = await check(); if (value) return value; if (child.exitCode !== null) throw new Error(`Host exited: ${description}`); await pause(100) }
   throw new Error(`Timed out: ${description}`)
 }
-try {
-  const host = await until(() => logs.match(/server listening on (http:\/\/[^\s]+)/)?.[1], 'startup')
-  const password = legacy ? 'fixture-password' : await until(() => logs.match(/server password ([^\s]+)/)?.[1] ?? 'fixture-password', 'password')
+let api
+async function boot() {
+  const offset = startHost()
+  const host = await until(() => logs.slice(offset).match(/server listening on (http:\/\/[^\s]+)/)?.[1], 'startup')
+  const password = legacy ? 'fixture-password' : await until(() => logs.slice(offset).match(/server password ([^\s]+)/)?.[1] ?? 'fixture-password', 'password')
   const prefix = legacy ? '' : '/api'
-  async function api(path, body) {
-    const response = await fetch(host + prefix + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'Content-Type': 'application/json', 'x-opencode-directory': project }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) })
+  api = async (path, body) => {    const response = await fetch(host + prefix + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'Content-Type': 'application/json', 'x-opencode-directory': project }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) })
     if (!response.ok) throw new Error(`${path}: ${response.status}: ${await response.text()}`)
     return response.json()
   }
   await api('/config')
   if (!legacy) await api('/plugin')
   await api(legacy ? '/provider' : '/model')
+}
+async function stopHost() {
+  if (child.exitCode !== null || child.signalCode) return
+  const closed = new Promise(resolve => child.once('exit', resolve))
+  child.kill('SIGTERM'); const force = setTimeout(() => child.kill('SIGKILL'), 3000); await closed; clearTimeout(force)
+}
+const mcpStatus = async text => { const value = await api('/mcp'); return JSON.stringify(value).includes('fleet-litellm') && JSON.stringify(value).includes(text) && value }
+try {
+  await boot()
   await until(() => catalogReads && metadataReads, 'gateway requests')
   await until(async () => { try { return (await readFile(join(skillRoot, 'fleet-fixture/SKILL.md'), 'utf8')).includes('Revision 1') } catch { return false } }, 'skill install')
   const models = await api(legacy ? '/provider' : '/model')
@@ -99,7 +114,11 @@ try {
   assert.equal(model.limit.context, 128000); assert.equal(model.limit.output, 4096)
   assert.deepEqual(legacy ? model.cost : model.cost[0], { input: 2, output: 6, cache: { read: 1, write: 3 } })
   assert.match(JSON.stringify(skills), /fleet-fixture/); assert.match(JSON.stringify(skills), /personal/)
-  const mcps = await until(async () => { const value = await api('/mcp'); return JSON.stringify(value).includes('fleet-litellm') && JSON.stringify(value).includes('connected') && value }, 'MCP connection')
+  // Gateway MCP is offline at startup: the plugin must retry until it connects once.
+  await until(() => mcpOfflineReads > 0, 'MCP offline at startup')
+  await until(() => mcpStatus('failed'), 'MCP failed status')
+  mcpOffline = false
+  const mcps = await until(() => mcpStatus('connected'), 'MCP recovery by startup retry', 900)
   await until(() => mcpInitializes > 0 && mcpLists > 0, 'MCP discovery')
   const callResponse = await fetch(baseURL.replace(/\/v1$/, '') + '/mcp', {
     method: 'POST',
@@ -116,27 +135,27 @@ try {
   })
   assert.equal(denied.status, 403); assert.equal(mcpCalls, 1)
   await writeFile(join(fixture, 'mcp.json'), JSON.stringify({ status: mcps, discovery: { initializes: mcpInitializes, lists: mcpLists }, call, denied: denied.status }, null, 2))
-  const before = catalogReads; const beforeMcpLists = mcpLists
-  await api('/session', legacy ? { title: 'Refresh' } : { title: 'Refresh', location: { directory: project } })
-  await until(() => catalogReads > before, 'repeat sync')
-  await until(() => mcpLists > beforeMcpLists, 'MCP catalog refresh on new session')
-  await pause(300); assert.equal(downloads, 1)
-  version = '2'; const beforeAddedMcpLists = mcpLists
-  await api('/session', legacy ? { title: 'Update' } : { title: 'Update', location: { directory: project } })
+  // After a successful startup sync, neither new sessions nor time trigger more gateway traffic.
+  await pause(7000)
+  const quiet = { catalogReads, metadataReads, mcpLists, mcpInitializes }
+  await api('/session', legacy ? { title: 'One' } : { title: 'One', location: { directory: project } })
+  await api('/session', legacy ? { title: 'Two' } : { title: 'Two', location: { directory: project } })
+  await pause(20000)
+  assert.deepEqual({ catalogReads, metadataReads, mcpLists, mcpInitializes }, quiet, 'no re-sync after startup success')
+  assert.equal(downloads, 1)
+  // Restart: unchanged revision is not downloaded again.
+  await stopHost(); await boot()
+  await until(() => catalogReads > quiet.catalogReads, 'sync on restart')
+  await until(() => mcpLists > quiet.mcpLists, 'MCP listing on restart')
+  await pause(1000); assert.equal(downloads, 1)
+  // Restart after a gateway change: new skill revision and new MCP tool arrive.
+  await stopHost(); version = '2'; const beforeAddedMcpLists = mcpLists; await boot()
   await until(async () => (await readFile(join(skillRoot, 'fleet-fixture/SKILL.md'), 'utf8')).includes('Revision 2'), 'updated skill')
-  await until(() => mcpLists > beforeAddedMcpLists, 'new MCP tool discovery')
-  mcpOffline = true; const beforeOfflineReads = mcpOfflineReads
-  await api('/session', legacy ? { title: 'Offline' } : { title: 'Offline', location: { directory: project } })
-  await until(() => mcpOfflineReads > beforeOfflineReads, 'MCP offline failure')
-  await until(async () => { const value = await api('/mcp'); return JSON.stringify(value).includes('fleet-litellm') && JSON.stringify(value).includes('failed') && value }, 'MCP failed status')
-  mcpOffline = false; const beforeRecoveryLists = mcpLists
-  await api('/session', legacy ? { title: 'Recovery' } : { title: 'Recovery', location: { directory: project } })
-  await until(() => mcpLists > beforeRecoveryLists, 'MCP reconnect and catalog recovery')
-  await until(async () => { const value = await api('/mcp'); return JSON.stringify(value).includes('fleet-litellm') && JSON.stringify(value).includes('connected') && value }, 'MCP recovered status')
+  await until(() => mcpLists > beforeAddedMcpLists, 'new MCP tool discovery on restart')
   assert.equal(downloads, 2)
   assert.match(await readFile(join(skillRoot, 'personal/SKILL.md'), 'utf8'), /Personal instructions/)
   assert.equal(await readFile(join(project, 'opencode.json'), 'utf8'), JSON.stringify(config))
-  console.log(JSON.stringify({ passed: true, legacy, fixture, checks: ['gateway prefix/auth', 'archive without gateway credentials', 'real skill discovery', 'preserved personal skill', 'model limits and exact prices', 'MCP connection and tool discovery', 'harmless MCP tool call', 'denied MCP credential', 'new MCP tool discovery on refresh', 'MCP offline recovery', 'unchanged revision skips download', 'changed revision updates', 'saved config untouched'] }, null, 2))
+  console.log(JSON.stringify({ passed: true, legacy, fixture, checks: ['gateway prefix/auth', 'archive without gateway credentials', 'real skill discovery', 'preserved personal skill', 'model limits and exact prices', 'MCP connection and tool discovery', 'harmless MCP tool call', 'denied MCP credential', 'MCP recovery when offline at startup', 'no re-sync on new sessions or time', 'unchanged revision skips download on restart', 'changed revision and new tool arrive on restart', 'saved config untouched'] }, null, 2))
 } finally {
   child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 2000).unref(); mock.closeAllConnections(); archive.closeAllConnections()
   await Promise.all([new Promise(r => mock.close(r)), new Promise(r => archive.close(r))])

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Plugin, Hooks } from '@opencode-ai/plugin'
-import { gatewayGet, refreshIntervalMs, modelMetadata, selectProvider, type Gateway } from './gateway.js'
+import { gatewayGet, retryDelayMs, modelMetadata, selectProvider, type Gateway } from './gateway.js'
 import { MCP_NAME, remoteMcpConfig, sameMcpConfig, type RemoteMcpConfig } from './mcp.js'
 import { syncSkills, localSkillNames } from './skills.js'
 import { detectV1Capabilities, doctorFile, errorText, gitAvailable, health, startUpdateCheck, type Feature } from './health.js'
@@ -18,26 +18,35 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
   let mcpPending: Promise<unknown> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let extraPaths: string[] = []
+  let skillsDone = options.skills === false
+  let mcpDone = options.mcp === false
   const refreshSkills = () => {
-    if (!gateway || pending || options.skills === false || abort.signal.aborted) return pending
+    if (!gateway || pending || skillsDone || abort.signal.aborted) return pending
     pending = (async () => {
       const result = await syncSkills(gateway!, { signal: abort.signal, existingNames: await localSkillNames(directory, extraPaths) })
       if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, `${result.conflicts.length} conflicts preserved`)
-      else health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`)
+      else { health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`); skillsDone = true }
       if (result.installed || result.updated) console.info('[fleet-notify] Skills synced; V1 may require reloading the project to discover changes.')
       if (result.conflicts.length || result.failed.length) console.warn(`[fleet-notify] Skills: ${result.conflicts.length} conflicts preserved; ${result.failed.length} sources unavailable.`)
     })().catch((error) => { if (!abort.signal.aborted) { health.set('skills', `failed:${errorText(error)}`); console.warn('[fleet-notify] Skills could not refresh; existing files preserved.') } }).finally(() => { pending = undefined })
     return pending
   }
-  const refreshMcp = () => {
-    if (!managedMcp || mcpCollision || mcpPending || options.mcp === false || abort.signal.aborted) return mcpPending
-    if (!caps['mcp.connect'] || !caps['mcp.disconnect']) { health.set('mcp', 'skipped:host client lacks mcp.connect/disconnect (config entry still registered)'); return mcpPending }
+  /** OpenCode connects the injected entry itself; only a failed connection is reconnected, until it succeeds once. */
+  const checkMcp = () => {
+    if (mcpPending || mcpDone || abort.signal.aborted) return mcpPending
+    if (!managedMcp || mcpCollision) return mcpPending
+    const mcp = (client as any)?.mcp
+    if (typeof mcp?.status !== 'function') { mcpDone = true; return mcpPending }
     mcpPending = (async () => {
-      await client.mcp.disconnect({ path: { name: MCP_NAME }, query: { directory } })
-      const result = await client.mcp.connect({ path: { name: MCP_NAME }, query: { directory } })
+      const state = (await mcp.status({ query: { directory } }))?.data?.[MCP_NAME]?.status
+      if (state === 'connected' || state === 'disabled') { health.set('mcp', state === 'connected' ? 'ok' : 'skipped:disabled in the host'); mcpDone = true; return }
+      if (state !== 'failed') return
+      if (!caps['mcp.connect'] || !caps['mcp.disconnect']) { mcpDone = true; health.set('mcp', 'skipped:host client lacks mcp.connect/disconnect (config entry still registered)'); return }
+      health.set('mcp', 'failed:gateway MCP connection failed (retrying)')
+      await mcp.disconnect({ path: { name: MCP_NAME }, query: { directory } })
+      const result = await mcp.connect({ path: { name: MCP_NAME }, query: { directory } })
       if (result.error) throw result.error
-      health.set('mcp', 'ok')
-    })().catch((error) => { if (!abort.signal.aborted) health.set('mcp', `failed:${errorText(error)}`); if (!abort.signal.aborted) console.warn('[fleet-notify] MCP catalog could not refresh; another retry is scheduled.') }).finally(() => { mcpPending = undefined })
+    })().catch((error) => { if (!abort.signal.aborted) { health.set('mcp', `failed:${errorText(error)}`); console.warn('[fleet-notify] MCP connection check failed; another retry is scheduled.') } }).finally(() => { mcpPending = undefined })
     return mcpPending
   }
   /** V1 has no local-command API: /fleet-doctor asks the model to print the report file (no tools beyond read). */
@@ -112,7 +121,13 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
       }
       // Avoid recursive configuration or duplicate refresh work while the hook executes.
       if (!timer) {
-        const tick = async () => { await Promise.all([refreshSkills(), refreshMcp()]); if (!abort.signal.aborted) { timer = setTimeout(tick, refreshIntervalMs(options as Record<string, unknown>)); timer.unref?.() } }
+        let attempt = 0
+        const tick = async () => {
+          await Promise.all([refreshSkills(), checkMcp()])
+          health.writeReport()
+          const finished = skillsDone && (mcpDone || !managedMcp || mcpCollision)
+          if (!finished && !abort.signal.aborted) { timer = setTimeout(tick, retryDelayMs(attempt++)); timer.unref?.() }
+        }
         timer = setTimeout(tick, 1000); timer.unref?.()
       }
       health.writeReport()
@@ -121,7 +136,6 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
       for (const f of ['skills', 'mcp', 'modelMetadata'] as const) if (!health.statuses.get(f)?.status.startsWith('skipped')) health.set(f, `failed:${errorText(error)}`)
      }
     },
-    event: async ({ event }) => { if (event.type === 'session.created') { await Promise.all([refreshSkills(), refreshMcp()]); health.writeReport() } },
     dispose: async () => { abort.abort(); if (timer) clearTimeout(timer); await Promise.all([pending, mcpPending]) },
   }
   return hooks
