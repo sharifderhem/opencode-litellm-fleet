@@ -1,0 +1,136 @@
+# AGENTS.md — opencode-fleet-notify
+
+Context that is not obvious from reading the code. For usage and options see `README.md`;
+for release history see `CHANGELOG.md`.
+
+## What this is
+
+An open-source **OpenCode plugin** (npm `opencode-fleet-notify`, MIT) that the team's developers
+load into OpenCode. It talks to the AI Hub (`https://rts.ai-hub.center`) and does four things:
+
+1. **Notifications** from the dashboard backend's fleet feed (`ai-dashboard/backend/modules/fleet/`
+   in the AI-Hub monorepo), with acknowledgments. Polls about every 90 s.
+2. **Skills**: additive sync of LiteLLM's skill catalog (`/claude-code/plugins`) into
+   `~/.config/opencode/skills`. Never overwrites personal or locally modified skills.
+3. **MCP**: registers an in-memory remote MCP server `fleet-litellm` (the gateway's `/mcp`, base URL
+   minus `/v1`, header `x-litellm-api-key: Bearer <key>`). Never written to the user's config.
+4. **Model metadata**: prices and context limits from LiteLLM `/model/info`.
+
+Only OpenCode is supported (terminal, desktop, web/`serve`). Other harnesses are a future idea only.
+
+## Not in this monorepo's git
+
+This repo is cloned at `AI-Hub-1/opencode-fleet-notify/` but is **gitignored by the monorepo** and has
+its own remote (`github.com/sharifderhem/opencode-fleet-notify`). Commit and push here, not in the
+monorepo. Project status and the compatibility matrix live in the monorepo at
+`docs/fleet_docs/plan.md` (and `features_research.md`); update them there.
+
+## Two OpenCode generations in one package
+
+OpenCode has two incompatible plugin APIs and the package serves both from one entry:
+
+- **V1** (OpenCode 1.18.29+, uses `@opencode-ai/plugin`): `server()` and a legacy `tui()`.
+  Files: `legacy.ts`, `legacy-features.ts`, `legacy-tui.ts`.
+- **V2** (OpenCode 2.x, uses `@opencode/plugin`): default export `{ id, setup(ctx) }`.
+  Files: `index.ts`, `features.ts`, `notifications.ts`, `tui.ts`, `rpc.ts`, `config.ts`.
+- `index.ts` exports both: `{...Plugin.define(...), server: withLegacyFeatures(FleetNotify)}`.
+- V2 2.x also reads the old singular `plugin`/`provider` config through a normalization layer; docs
+  show plural. Both work today.
+
+When fixing a feature, check whether the V1 and V2 copies both need it (`features.ts` vs
+`legacy-features.ts` duplicate logic on purpose; they share `gateway.ts`, `skills.ts`, `mcp.ts`, `health.ts`).
+
+## Important files
+
+| File | Purpose |
+|---|---|
+| `src/index.ts` | V2 entry: setup, `/fleet-doctor`, `/fleet-ack`, wires notifications + features + update check |
+| `src/legacy.ts` | V1 notifications (toast, session inject, ack tool, state file, polling); also holds the V1 server entry |
+| `src/features.ts` / `src/legacy-features.ts` | Skills + MCP + model metadata sync, V2 / V1 |
+| `src/gateway.ts` | Provider selection (`selectProvider`), authenticated gateway GET, `model/info` parsing, `retryDelayMs`, `anySignal` |
+| `src/skills.ts` | Catalog fetch, zip/git download, safe extraction, ownership state (`.fleet-state.json`), locking |
+| `src/mcp.ts` | The `fleet-litellm` entry shape (`MCP_NAME`, `remoteMcpConfig`, `sameMcpConfig`) |
+| `src/health.ts` | Own version, capability detection, per-feature status, log file, doctor report, npm update check, secret masking |
+| `src/notifications.ts`, `src/config.ts` | V2 feed client / queue; URL + key discovery (`.well-known/fleet-notify`, options, env) |
+| `src/rpc.ts`, `src/tui.ts`, `src/legacy-tui.ts` | Terminal UI bridge and dialogs |
+| `test/*.test.mjs`, `test/all.mjs`, `test/setup.mjs` | Unit tests (`setup.mjs` isolates HOME/XDG and disables the update check) |
+| `scripts/verify-features-host.mjs` | Real OpenCode host check for skills/MCP/startup behavior against a fake gateway |
+| `scripts/verify-host.mjs`, `verify-desktop.mjs`, `desktop-host.cjs` | Real host check for notifications; desktop embedded-server check |
+| `scripts/mock-server.mjs` | Manual fake fleet server for local development |
+| `CHANGELOG.md` | Release notes; add an entry for every version |
+
+## Behavior decisions you must not undo casually
+
+- **Sync runs at startup only** (since 0.9.0). No timer, no new-session refresh. A feature that fails
+  is retried with backoff (`retryDelayMs`: quick first, at most hourly) until it succeeds once, then
+  stops. Reason: idle clients flooded LiteLLM spend logs with `list_mcp_tools` rows and Traefik with
+  403s. Do not add periodic polling back without the gateway load in mind. Notifications are separate.
+- **MCP success is checked through the host's MCP status**, and a failed connection is reconnected
+  (V2: reload disabled then enabled; V1: disconnect/connect). Registration alone is not success.
+- **Never break the host or other features**: notifications, skills, MCP and metadata are isolated
+  in their own try/catch and each records `ok` / `skipped:<reason>` / `failed:<error>`.
+- **Preserve user data**: a developer-owned `fleet-litellm` entry is kept; `mcp:false`,
+  `skills:false`, `modelMetadata:false` opt out; saved config files are never rewritten.
+- **Secrets**: the LiteLLM key is never sent to skill sources (archives/git) and never logged.
+  `health.ts` masks known secrets; keep using it for anything written to disk or printed.
+- **Skills Git sources use a batched sparse checkout.** A plain partial clone fetches each file
+  lazily (about 25 s for 22 files) and used to time out. Keep it batched.
+- **Feed forward-compat**: the plugin ignores feed item types other than `notification`. Any new
+  item type (for example a command) must be a deliberate, allowlisted feature, never remote code.
+
+## Gotchas
+
+- **Compiled JS must ship.** `dist/` is gitignored but published (`prepack` runs the build). OpenCode
+  desktop runs plugins on embedded Node, which cannot resolve `.js` imports to `.ts` like Bun does.
+  Tests run the TypeScript source through `scripts/ts-loader.mjs`; always `npm run build` before
+  host or desktop checks.
+- **OpenCode never refreshes `name@latest`** once cached (1.x never; 2.x only from 2.4.0).
+  Developers must pin an exact version in their config (`"opencode-fleet-notify@0.9.0"`), or clear
+  `~/.cache/opencode/{npm,packages}/opencode-fleet-notify@*`. The plugin only warns users already
+  on 0.8.0 or newer; older versions cannot be reached except through notifications.
+- **Provider selection**: the LiteLLM provider must have id `litellm`, or set the plugin option
+  `provider`, or match the plugin `url` origin. Otherwise MCP/skills are skipped (visible in `/fleet-doctor`).
+- **No toast path on desktop/web** (OpenCode issue #50984). Notifications there are limited; the log
+  and `/fleet-doctor` still work.
+- **V1 `/fleet-doctor`** is a config command that asks the model to read a report file, so it costs a
+  model turn. V2 posts the report without a model call.
+- **State paths**: logs and doctor report use `$XDG_STATE_HOME` (Windows `%LOCALAPPDATA%`); the V1
+  notification state file is still hard-coded to `~/.local/state/opencode-fleet-notify/` on all
+  platforms (moving it would re-notify users).
+- `engines` says Node `>=18`, but older Node lacks `AbortSignal.any`; `anySignal` is the fallback.
+  Not tested on Node below 20.3.
+- Real-host checks need `OPENCODE_BINARY=/path/to/opencode`. `verify-features-host.mjs` needs `openssl`
+  and takes about a minute (it waits to prove nothing re-syncs). `--legacy` runs need an OpenCode 1.x binary
+  (none was available when 0.8/0.9 were built, so V1 is covered by mocks only).
+- Windows and macOS are **untested**.
+
+## Commands
+
+```sh
+npm test                          # unit tests (54+; temp HOME, no network)
+npx tsc --noEmit                  # typecheck
+npm run build                     # compile src -> dist
+OPENCODE_BINARY=$(command -v opencode) npm run test:features:host   # real host, fake gateway
+OPENCODE_BINARY=$(command -v opencode) npm run test:host
+npm run test:desktop              # needs OpenCode desktop installed
+```
+
+## Releasing
+
+1. Bump `package.json` and `package-lock.json` (`npm version X.Y.Z --no-git-tag-version`), add a
+   `CHANGELOG.md` entry, update `README.md` for behavior changes.
+2. `npx tsc --noEmit`, `npm test`, `npm run build`, then the real-host checks above.
+3. Commit, **push to `main`**, then `npm publish --access public`. Publishing and pushing need the
+   maintainer's explicit approval each time.
+4. The npm token is kept by the maintainer outside the repo. Pass it through a temporary
+   `--userconfig` npmrc and delete it afterwards. Never commit or log the token.
+5. Update the monorepo's `docs/fleet_docs/plan.md` with status.
+6. Tell developers to pin the new version; `@latest` will not reach them.
+
+Commit messages: no `Co-Authored-By` or AI attribution lines (maintainer rule).
+
+## Not important
+
+`node_modules/`, `dist/` (generated), `package-lock.json` (only version bumps), `LICENSE`,
+`scripts/mock-server.mjs` and `scripts/desktop-host.cjs` (dev helpers), and the older
+version-history paragraphs at the top of `README.md` (they describe past releases).
