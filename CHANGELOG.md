@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.1
+
+- **Self-refreshing cache.** OpenCode installs `opencode-fleet-notify@latest` once and never
+  looks again (1.x never; 2.x only from 2.4.0). When the daily npm check finds a newer release,
+  the plugin now removes its own stale `@latest` entry from the OpenCode cache
+  (`opencode/npm` and `opencode/packages`) when OpenCode exits, so the next start installs the
+  current version. No config change is needed; the update arrives one restart after a release.
+- Safety: only an entry named exactly `opencode-fleet-notify@latest` that this code was loaded
+  from is removed; exact pins (`@0.9.1`), local paths and checkouts are left alone; an entry that
+  already holds the latest copy is kept; nothing is deleted while the session runs.
+- The refresh is retried at every start while the plugin is outdated (also inside the 24 h check
+  throttle), so a start that was killed before a clean exit still heals later.
+- Opt out with plugin option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`.
+  `/fleet-doctor` shows a `cache refresh:` line; the update notice now says "restart OpenCode".
+- Developers on 0.8.x or older still need one manual cache clear (or a pin) to reach this version.
+
 ## 0.9.0
 
 - Skills, MCP and model metadata now sync **only at startup**. The periodic refresh and the

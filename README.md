@@ -133,16 +133,22 @@ offline-at-startup recovery, no re-sync on new sessions, new tools after restart
 
 ## Diagnostics and updates
 
-**Pin an exact version.** OpenCode does not reliably refresh `opencode-fleet-notify@latest`:
-1.x never re-checks the registry once the package is cached, and 2.x auto-updates
-`name@latest` only from 2.4.0 (2.1.x has `opencode plugin check/update`). Use
-`"opencode-fleet-notify@x.y.z"` in your config and change it to upgrade.
+**Staying current without pinning.** OpenCode does not refresh `opencode-fleet-notify@latest`
+once it is cached (1.x never; 2.x only from 2.4.0), and no config option changes that. Since 0.9.1
+the plugin refreshes itself: when it learns a newer release exists it removes its own stale
+`@latest` cache entry as OpenCode exits, and the next start installs the current version. Keep
+`"opencode-fleet-notify@latest"` in your config and just restart OpenCode after a release. It
+never touches exact pins (`@x.y.z`), local-path installs or other plugins. Opt out with plugin
+option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`. Versions before 0.9.1 need one
+manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/opencode/packages/opencode-fleet-notify@*`
+(with OpenCode closed).
 
 - **Update notice.** At startup the plugin makes one short, unauthenticated request to
   the public npm registry (`/opencode-fleet-notify/latest`, 4 s timeout, at most once per
   24 h, failures ignored). If a newer version exists it shows a toast (OpenCode 1.x server
   toast; 2.x terminal toast; otherwise the log, `/fleet-doctor`, and `sessionMessages`
-  when enabled) with the fix: pin the exact version; `opencode plugin update
+  when enabled). When the cache refresh is active it says to restart OpenCode; otherwise it
+  gives the manual fix: pin the exact version; `opencode plugin update
   opencode-fleet-notify` on 2.x; delete `~/.cache/opencode/packages/opencode-fleet-notify@latest`
   on 1.x. Opt out with plugin option `updateCheck: false` or `FLEET_NOTIFY_UPDATE_CHECK=0`.
 - **`/fleet-doctor`.** Prints plugin version (and latest known), OpenCode version and

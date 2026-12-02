@@ -2,6 +2,10 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFil
 import { execFile } from 'node:child_process'
 import { homedir, platform as osPlatform, release as osRelease } from 'node:os'
 import { posix, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { armPurge, isNewer, planRefresh, type RefreshPlan } from './refresh.js'
+
+export { isNewer }
 
 /**
  * Runtime health: version, capability detection, per-feature status, one small
@@ -23,6 +27,10 @@ export type Env = {
   fetch?: typeof fetch
   /** Overrides the registry for tests. */
   registryURL?: string
+  /** Where this package was loaded from (tests); defaults to the real package root. */
+  packageRoot?: string
+  /** Registers work for process exit (tests); defaults to `process.once('exit')`. */
+  onExit?: (fn: () => void) => void
 }
 
 export const LOG_CAP_BYTES = 128 * 1024
@@ -96,25 +104,20 @@ export function detectV1Capabilities(client: unknown): Caps {
   }
 }
 
-/** Compare dotted numeric versions; pre-release suffixes are ignored. */
-export function isNewer(latest: string, current: string): boolean {
-  const parse = (v: string) => v.replace(/^v/, '').split(/[-+]/)[0].split('.').map(n => Number.parseInt(n, 10))
-  const a = parse(latest), b = parse(current)
-  if (a.some(Number.isNaN) || b.some(Number.isNaN)) return false
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i] ?? 0, y = b[i] ?? 0
-    if (x !== y) return x > y
-  }
-  return false
-}
-
-export function updateAdvice(latest: string, current: string, e?: Env): string {
+export function updateAdvice(latest: string, current: string, e?: Env, refresh?: RefreshPlan): string {
   const { path, home } = resolved(e)
+  if (refresh?.state === 'scheduled') {
+    return [
+      `opencode-fleet-notify ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself,`,
+      `so the plugin will clear its own stale cache when OpenCode closes. Just restart OpenCode to load ${latest}; no config change is needed.`,
+    ].join('\n')
+  }
   return [
     `opencode-fleet-notify ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself.`,
     `Fix: pin the exact version in your OpenCode config, e.g. "${PACKAGE_NAME}@${latest}", then restart OpenCode.`,
     `OpenCode 2.x: run "opencode plugin update ${PACKAGE_NAME}".`,
     `OpenCode 1.x: delete ${path.join(home, '.cache', 'opencode', 'packages', `${PACKAGE_NAME}@latest`)} and restart.`,
+    ...(refresh ? [`(Automatic cache refresh is off: ${refresh.reason}.)`] : []),
   ].join('\n')
 }
 
@@ -127,6 +130,8 @@ export class Health {
   latest?: string
   checkedAt?: number
   updateNotice?: string
+  /** Outcome of the automatic cache refresh decision, for the doctor report. */
+  refresh?: RefreshPlan | { state: 'disabled' }
   private secrets = new Set<string>()
   private warnedLog = false
   constructor(public e: Env = {}) {}
@@ -174,7 +179,8 @@ export class Health {
     }
     const missing = Object.entries(this.caps).filter(([, ok]) => !ok).map(([name]) => name)
     lines.push(`host APIs missing: ${missing.length ? missing.join(', ') : 'none'}`)
-    if (this.latest && isNewer(this.latest, VERSION)) lines.push('', updateAdvice(this.latest, VERSION, this.e))
+    if (this.refresh) lines.push(`cache refresh: ${this.refresh.state === 'scheduled' ? 'scheduled for when OpenCode exits' : this.refresh.state === 'disabled' ? 'disabled by option' : `not applicable (${this.refresh.reason})`}`)
+    if (this.latest && isNewer(this.latest, VERSION)) lines.push('', updateAdvice(this.latest, VERSION, this.e, this.refresh && this.refresh.state !== 'disabled' ? this.refresh : undefined))
     return maskSecrets(lines.join('\n'), this.secrets)
   }
 
@@ -200,6 +206,27 @@ export function gitAvailable(): Promise<boolean> {
   })
 }
 
+const packageRoot = (e: Env) => e.packageRoot ?? fileURLToPath(new URL('..', import.meta.url))
+
+/**
+ * When a newer release exists, schedule removal of this plugin's own stale
+ * OpenCode cache entry for process exit (see refresh.ts). Also runs when the
+ * 24h check is throttled, so a start that never exited cleanly retries.
+ */
+function armRefresh(h: Health, options: Record<string, unknown>, current: string): void {
+  try {
+    if (!h.latest || !isNewer(h.latest, current)) return
+    if (options.autoRefresh === false || resolved(h.e).env.FLEET_NOTIFY_AUTO_REFRESH === '0') { h.refresh = { state: 'disabled' }; return }
+    const plan = planRefresh(packageRoot(h.e), PACKAGE_NAME, current, h.latest)
+    h.refresh = plan
+    if (plan.state !== 'scheduled') { h.log('info', `cache refresh not applicable: ${plan.reason}`); return }
+    const latest = h.latest
+    armPurge(plan, PACKAGE_NAME, latest, h.e.onExit ?? (fn => { process.once('exit', fn) }),
+      removed => h.log('info', `cache refresh: removed ${removed.length} stale cache entr${removed.length === 1 ? 'y' : 'ies'} so ${latest} loads on next start`))
+    h.log('info', `cache refresh scheduled for exit (${plan.targets.length} entr${plan.targets.length === 1 ? 'y' : 'ies'})`)
+  } catch (error) { h.log('warn', `cache refresh could not be planned: ${errorText(error)}`) }
+}
+
 export type UpdateResult = { checked: boolean; latest?: string; newer: boolean; reason?: string }
 
 /**
@@ -214,6 +241,7 @@ export async function checkForUpdate(h: Health, options: Record<string, unknown>
     const cached = JSON.parse(readFileSync(file, 'utf8')) as { checkedAt?: number; latest?: string }
     if (typeof cached.latest === 'string') { h.latest = cached.latest; h.checkedAt = cached.checkedAt }
     if (typeof cached.checkedAt === 'number' && now() - cached.checkedAt >= 0 && now() - cached.checkedAt < DAY_MS) {
+      armRefresh(h, options, current)
       return { checked: false, latest: h.latest, newer: false, reason: 'throttled' }
     }
   } catch { /* No previous check. */ }
@@ -228,7 +256,7 @@ export async function checkForUpdate(h: Health, options: Record<string, unknown>
     h.latest = latest; h.checkedAt = now()
     try { mkdirSync(resolved(h.e).path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ checkedAt: h.checkedAt, latest })) } catch { /* Throttle state is optional. */ }
     const newer = isNewer(latest, current)
-    if (newer) { h.updateNotice = updateAdvice(latest, current, h.e); h.log('warn', `update available: ${latest} (running ${current})`) }
+    if (newer) { armRefresh(h, options, current); h.updateNotice = updateAdvice(latest, current, h.e, h.refresh && h.refresh.state !== 'disabled' ? h.refresh : undefined); h.log('warn', `update available: ${latest} (running ${current})`) }
     return { checked: true, latest, newer }
   } catch (error) {
     // Offline is normal: record quietly and retry next start (not throttled).

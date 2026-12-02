@@ -50,6 +50,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 | `src/gateway.ts` | Provider selection (`selectProvider`), authenticated gateway GET, `model/info` parsing, `retryDelayMs`, `anySignal` |
 | `src/skills.ts` | Catalog fetch, zip/git download, safe extraction, ownership state (`.fleet-state.json`), locking |
 | `src/mcp.ts` | The `fleet-litellm` entry shape (`MCP_NAME`, `remoteMcpConfig`, `sameMcpConfig`) |
+| `src/refresh.ts` | Self-refresh of the plugin's own stale OpenCode cache entry (locate, plan, purge at exit) |
 | `src/health.ts` | Own version, capability detection, per-feature status, log file, doctor report, npm update check, secret masking |
 | `src/notifications.ts`, `src/config.ts` | V2 feed client / queue; URL + key discovery (`.well-known/fleet-notify`, options, env) |
 | `src/rpc.ts`, `src/tui.ts`, `src/legacy-tui.ts` | Terminal UI bridge and dialogs |
@@ -84,10 +85,16 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   desktop runs plugins on embedded Node, which cannot resolve `.js` imports to `.ts` like Bun does.
   Tests run the TypeScript source through `scripts/ts-loader.mjs`; always `npm run build` before
   host or desktop checks.
-- **OpenCode never refreshes `name@latest`** once cached (1.x never; 2.x only from 2.4.0).
-  Developers must pin an exact version in their config (`"opencode-fleet-notify@0.9.0"`), or clear
-  `~/.cache/opencode/{npm,packages}/opencode-fleet-notify@*`. The plugin only warns users already
-  on 0.8.0 or newer; older versions cannot be reached except through notifications.
+- **OpenCode never refreshes `name@latest`** once cached (1.x never; 2.x only from 2.4.0). Since 0.9.1
+  the plugin heals itself (`src/refresh.ts`): when the update check sees a newer release it deletes
+  its own `opencode-fleet-notify@latest` cache entry (both `npm/` and `packages/` layouts) **at process
+  exit**, found from `import.meta.url`, so the next start reinstalls. Rules to keep: only the exact
+  `@latest` entry under `.../opencode/{npm,packages}/`, never pins/local paths/other plugins, never
+  while running (lazy imports and the separate TUI load), skip entries already holding the latest copy,
+  re-arm on every start even when the 24 h check is throttled. Developers on 0.8.x or older still need
+  one manual clear (`rm -rf ~/.cache/opencode/{npm,packages}/opencode-fleet-notify@*`). Opt-out:
+  `autoRefresh:false` / `FLEET_NOTIFY_AUTO_REFRESH=0`. A SIGKILLed OpenCode skips the exit hook; the
+  next clean exit does it.
 - **Provider selection**: the LiteLLM provider must have id `litellm`, or set the plugin option
   `provider`, or match the plugin `url` origin. Otherwise MCP/skills are skipped (visible in `/fleet-doctor`).
 - **No toast path on desktop/web** (OpenCode issue #50984). Notifications there are limited; the log
@@ -125,7 +132,7 @@ npm run test:desktop              # needs OpenCode desktop installed
 4. The npm token is kept by the maintainer outside the repo. Pass it through a temporary
    `--userconfig` npmrc and delete it afterwards. Never commit or log the token.
 5. Update the monorepo's `docs/fleet_docs/plan.md` with status.
-6. Tell developers to pin the new version; `@latest` will not reach them.
+6. Developers on 0.9.1+ pick the release up on their next restart after the daily check; older ones need the manual clear (see Gotchas).
 
 Commit messages: no `Co-Authored-By` or AI attribution lines (maintainer rule).
 
