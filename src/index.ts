@@ -1,7 +1,8 @@
+import { startManagement } from "./management/index.js"
 import { createHash } from "node:crypto"
 import { Plugin } from "@opencode/plugin"
 import { FleetNotify } from "./legacy.js"
-import { resolveConfig } from "./config.js"
+import { resolveConfig, startupDiscovery } from "./config.js"
 import { createNotifications, message, restore } from "./notifications.js"
 import { Fleet } from "./rpc.js"
 import { startFeatures } from "./features.js"
@@ -16,7 +17,11 @@ const hostVersion = (ctx: any): string | undefined => {
 const definition = Plugin.define({
   id: "opencode-fleet-notify",
   setup(ctx) {
+    const discover = startupDiscovery()
+    const management = new AbortController()
     const disposers: Array<() => Promise<void>> = []
+    const managed = startManagement(ctx, discover, management.signal)
+      .catch(() => health.set("management", "failed:startup sync failed"))
     const caps = detectV2Capabilities(ctx)
     health.loaded("v2", caps, hostVersion(ctx))
     // Each feature is isolated: a failure in one never reaches the others or the host.
@@ -55,7 +60,7 @@ const definition = Plugin.define({
       let discoveryAttempts = 0
       // Provider transforms may finish after our setup. Keep discovery retryable.
       while (!controller.signal.aborted) {
-        try { config = await resolveConfig(ctx) } catch (error) { health.set("notifications", `failed:${errorText(error)}`) /* Retry unavailable registries/discovery. */ }
+        try { config = await resolveConfig(ctx, discover) } catch (error) { health.set("notifications", `failed:${errorText(error)}`) /* Retry unavailable registries/discovery. */ }
         if (config) break
         if (!health.statuses.has("notifications")) health.set("notifications", "skipped:no fleet server or apiKey resolved yet (set options.url / FLEET_NOTIFY_URL; retrying)")
         await new Promise<void>((resolve) => {
@@ -150,6 +155,8 @@ const definition = Plugin.define({
       console.warn(`[fleet-notify] setup failed: ${error instanceof Error ? error.name : "unknown error"}`)
     })
     return async () => {
+      management.abort()
+      await managed
       await stopFeatures()
       controller.abort()
       stop?.()

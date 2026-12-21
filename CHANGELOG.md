@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- Optional Fleet Management for OpenCode 2. A trusted Hub can request filtered
+  inventory, assign pinned npm plugins and HTTPS MCP servers, adjust model and
+  agent preferences, and queue a guarded undo on the next startup.
+- Management is off by default on the Hub. Enabling it allows Hub admins to
+  select code that runs as the developer. Set plugin option `management: false`
+  in the global config to opt out. See the README for inventory and backup details.
+- Existing settings are preserved by default. Managed changes check ownership,
+  and conflicting personal settings require an explicit force operation.
+- Preserves JSONC comments, UTF-8 BOMs and CRLF. Reports management status through
+  `/fleet-doctor`. No additional polling loop.
+
 ## 0.9.1
 
 - **Self-refreshing cache.** OpenCode installs `opencode-fleet-notify@latest` once and never

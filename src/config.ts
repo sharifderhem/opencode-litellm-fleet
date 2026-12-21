@@ -10,7 +10,26 @@ function origin(value: unknown): string | undefined {
   } catch { return undefined }
 }
 
-export async function resolveConfig(ctx: Plugin.Context): Promise<{ url: string; apiKey: string } | undefined> {
+type Discovery = { feed_url?: unknown; management?: unknown }
+
+// Share only the startup discovery request. Each feature selects its own credentials.
+export function startupDiscovery() {
+  const pending = new Map<string, Promise<Discovery>>()
+  return (base: string) => {
+    const previous = pending.get(base)
+    if (previous) return previous
+    const request = fetch(base + "/.well-known/fleet-notify", {
+      signal: AbortSignal.timeout(5000), redirect: "error",
+    }).then(async response => {
+      if (!response.ok) throw Error("Discovery unavailable")
+      return await response.json() as Discovery
+    }).catch(error => { pending.delete(base); throw error })
+    pending.set(base, request)
+    return request
+  }
+}
+
+export async function resolveConfig(ctx: Plugin.Context, discover = startupDiscovery()): Promise<{ url: string; apiKey: string } | undefined> {
   let url = ctx.options.url ?? process.env.FLEET_NOTIFY_URL
   if (!url) {
     try {
@@ -28,11 +47,7 @@ export async function resolveConfig(ctx: Plugin.Context): Promise<{ url: string;
   if (!url) {
     for (const provider of candidates) {
       try {
-        const response = await fetch(`${origin(provider.settings?.baseURL)}/.well-known/fleet-notify`, {
-          signal: AbortSignal.timeout(5000), redirect: "error",
-        })
-        if (!response.ok) continue
-        const doc = await response.json() as { feed_url?: unknown }
+        const doc = await discover(origin(provider.settings?.baseURL)!)
         if (!doc || typeof doc !== "object") continue
         if (typeof doc.feed_url !== "string" || !origin(doc.feed_url)) continue
         // Cross-origin discovery must not forward a provider's credential.

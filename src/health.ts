@@ -14,7 +14,7 @@ export { isNewer }
  */
 
 export const PACKAGE_NAME = 'opencode-fleet-notify'
-export const FEATURES = ['notifications', 'skills', 'mcp', 'modelMetadata'] as const
+export const FEATURES = ['notifications', 'skills', 'mcp', 'modelMetadata', 'management'] as const
 export type Feature = typeof FEATURES[number]
 /** `ok`, `skipped:<reason>` or `failed:<error>`. */
 export type FeatureStatus = 'ok' | `skipped:${string}` | `failed:${string}`

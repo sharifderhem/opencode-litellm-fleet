@@ -70,7 +70,9 @@ try {
   await api('/api/config')
   const plugin = await until(async () => (await api('/api/plugin')).data.find(p => p.id === 'opencode-fleet-notify'), 'plugin registration')
   assert.equal(plugin.state.status, 'active')
-  assert.deepEqual(plugin.features, { server: true, tui: true })
+  // Newer hosts also advertise RPC. Its behavior is checked below.
+  assert.equal(plugin.features.server, true)
+  assert.equal(plugin.features.tui, true)
   await until(() => feedReads > 0, 'feed poll')
   const listing = await api('/api/rpc/fleet-notify/list', { input: null })
   assert.equal(listing.output[0].id, item.id)

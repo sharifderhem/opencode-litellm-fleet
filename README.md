@@ -1,7 +1,11 @@
 # opencode-fleet-notify
 
 Fleet notifications, additive LiteLLM skill sync, automatic MCP gateway access,
-and native model metadata for OpenCode. Version **0.8.0** adds staleness detection,
+and native model metadata for OpenCode. **0.10.0** adds [optional Fleet Management](#optional-fleet-management-0100-opencode-2).
+A trusted Hub administrator can install packages on managed devices. Review
+the management options before enabling this feature.
+
+Version **0.8.0** adds staleness detection,
 `/fleet-doctor`, per-feature status, and a small log file (see "Diagnostics and updates").
 Version **0.7.1** hides Git helper console windows on Windows; version **0.7.0** added
 MCP support on V1 and V2.
@@ -21,6 +25,45 @@ Put shared provider/model and plugin configuration in
 `~/.config/opencode/opencode.json(c)` so it applies inside Git projects too.
 A `~/opencode.json` file is an ancestor project configuration and V1 stops
 searching for that file at the project's worktree boundary.
+
+## Optional Fleet Management (0.10.0, OpenCode 2)
+
+At startup the selected HTTPS provider (default `litellm`) can advertise
+`management: "v1"` in its existing discovery document. Management is off by
+default on the Hub. Set plugin option `management: false` to disable locally.
+There is no management timer. The existing npm update check is independent.
+
+When enabled, the client verifies the provider against the global config,
+then uses its key for same-origin check-in and reporting. It sends a random
+device ID, platform, versions, selected model, update and permission settings,
+and lists of plugins, providers, MCPs, skills and agents. Runtime information
+depends on host support. The latest project snapshot covers only the current
+directory. The client omits raw configuration, credentials, paths and logs.
+Treat component identifiers as visible to administrators.
+
+Administrators can assign npm plugins by name and exact version, remote HTTPS
+MCP servers, the default agent, default and small models, and OpenCode updates.
+Only enable management for a trusted Hub. Its admins can choose packages that
+run as the local user. No shell commands, local package paths, Git URLs or
+floating versions are accepted. Fleet's own updates remain separate.
+
+An install saves a configuration entry. On the next startup OpenCode resolves
+the package from its registry and loads it. Check the runtime inventory for the
+actual version and status. Disabling a plugin saves its entry privately on the
+device for later restoration. Removing it drops the entry and leaves OpenCode's
+cache alone. Remote MCP changes preserve local command servers and never move
+existing headers or OAuth settings to a new URL.
+
+The client requires a matching provider and Fleet entry in the global config.
+It edits one global opencode.json or opencode.jsonc file. Ambiguous files,
+symlinks and custom config overrides are skipped. Edits keep JSONC comments.
+Existing values are preserved unless a managed value still matches the last
+Fleet edit or an administrator explicitly selects force. Restart to load edits.
+
+Local state and the last backup under the plugin's state directory in
+`management/` can contain credentials. They are private local files. Do not
+share them. Undo restores the previous file only if no later edits occurred.
+Use `/fleet-doctor` to inspect startup status.
 
 ## LiteLLM skills, MCP, and model metadata
 
@@ -74,8 +117,7 @@ do not override the LiteLLM provider's credential.
   `x-litellm-api-key: Bearer <key>` and disables OAuth for this API-key connection.
   LiteLLM returns only tools allowed to that key/team and enforces permissions on
   every call. Upstream MCP URLs and credentials are never copied to the client.
-- Existing OpenCode configuration is unchanged: no provider, model, plugin, or MCP
-  edits are required, and saved config is never rewritten. A developer-owned
+- MCP discovery leaves saved OpenCode configuration unchanged. A developer-owned
   `fleet-litellm` collision is preserved and logged instead of overwritten.
 - Newly permitted tools are discovered when OpenCode restarts. If the connection fails at
   startup, the plugin reconnects it with backoff until it connects once. New sessions and
@@ -174,7 +216,7 @@ manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/ope
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "opencode-fleet-notify@0.8.0",
+    "package": "opencode-fleet-notify@latest",
     "options": { "url": "https://gateway.example.com/api/fleet" }
   }]
 }
