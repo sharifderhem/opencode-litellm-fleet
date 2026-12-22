@@ -208,7 +208,7 @@ option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`. Versions before 0.
 manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/opencode/packages/opencode-fleet-notify@*`
 (with OpenCode closed).
 
-- **Update notice.** On every startup the plugin checks the public npm registry in the background
+- **Update notice.** Starting in 0.10.1, on every startup the plugin checks the public npm registry in the background
   (`/opencode-fleet-notify/latest`, no credentials, 4 s timeout). If npm is unavailable, the
   installed copy stays in place and the next startup retries. If a newer version exists it shows a toast (OpenCode 1.x server
   toast; 2.x terminal toast; otherwise the log, `/fleet-doctor`, and `sessionMessages`

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
 
 - Check npm in the background at every startup. A fresh newer result schedules
   the existing exit-time cache refresh. Offline starts retain the installed copy.
