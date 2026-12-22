@@ -91,7 +91,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   exit**, found from `import.meta.url`, so the next start reinstalls. Rules to keep: only the exact
   `@latest` entry under `.../opencode/{npm,packages}/`, never pins/local paths/other plugins, never
   while running (lazy imports and the separate TUI load), skip entries already holding the latest copy,
-  re-arm on every start even when the 24 h check is throttled. Developers on 0.8.x or older still need
+  check npm on each startup and re-arm only on a fresh newer result. Developers on 0.8.x or older still need
   one manual clear (`rm -rf ~/.cache/opencode/{npm,packages}/opencode-fleet-notify@*`). Opt-out:
   `autoRefresh:false` / `FLEET_NOTIFY_AUTO_REFRESH=0`. A SIGKILLed OpenCode skips the exit hook; the
   next clean exit does it.
@@ -132,7 +132,7 @@ npm run test:desktop              # needs OpenCode desktop installed
 4. The npm token is kept by the maintainer outside the repo. Pass it through a temporary
    `--userconfig` npmrc and delete it afterwards. Never commit or log the token.
 5. Update the monorepo's `docs/fleet_docs/plan.md` with status.
-6. Developers on 0.9.1+ pick the release up on their next restart after the daily check; older ones need the manual clear (see Gotchas).
+6. Versions 0.9.1–0.10.0 still check daily until upgraded. New builds check each startup and refresh on restart; older ones need the manual clear (see Gotchas).
 
 Commit messages: no `Co-Authored-By` or AI attribution lines (maintainer rule).
 

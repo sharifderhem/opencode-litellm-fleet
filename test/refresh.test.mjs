@@ -75,7 +75,7 @@ test('armPurge runs only at exit and only once per version', () => {
   } finally { resetArmed(); rmSync(c.top, { recursive: true, force: true }) }
 })
 
-test('Update check arms the refresh, survives throttling, and reports it in the doctor output', async () => {
+test('Update check arms the refresh, rechecks on startup, and reports it in the doctor output', async () => {
   resetArmed()
   const c = fakeCache(); const { home } = tmpState(); const hooks = []; let clock = 1_000_000
   const h = new Health({ home, env: { XDG_STATE_HOME: join(home, 'state') }, now: () => clock, fetch: registry('0.9.1'), packageRoot: c.npmPkg, onExit: fn => hooks.push(fn) })
@@ -84,10 +84,16 @@ test('Update check arms the refresh, survives throttling, and reports it in the 
     assert.equal(first.newer, true); assert.equal(h.refresh.state, 'scheduled'); assert.equal(hooks.length, 1)
     assert.match(h.updateNotice, /restart OpenCode/); assert.doesNotMatch(h.updateNotice, /pin the exact version/)
     assert.match(h.report(), /cache refresh: scheduled for when OpenCode exits/)
-    // A later start inside the 24h throttle (previous run was killed before exit) must re-arm.
+    // Simulate a process killed before exit. Offline startup must retain the working copy.
     resetArmed(); const hooks2 = []
+    const offline = new Health({ ...h.e, fetch: async () => { throw Error('offline') }, onExit: fn => hooks2.push(fn) })
+    assert.match((await checkForUpdate(offline, {}, '0.6.1')).reason, /offline/)
+    assert.equal(offline.latest, '0.9.1')
+    assert.equal(hooks2.length, 0)
+    assert.equal(existsSync(c.npmEntry), true)
+    // The next online start rechecks and re-arms without waiting a day.
     const h2 = new Health({ home, env: { XDG_STATE_HOME: join(home, 'state') }, now: () => clock + 1000, fetch: registry('0.9.1'), packageRoot: c.npmPkg, onExit: fn => hooks2.push(fn) })
-    assert.equal((await checkForUpdate(h2, {}, '0.6.1')).reason, 'throttled'); assert.equal(hooks2.length, 1)
+    assert.equal((await checkForUpdate(h2, {}, '0.6.1')).newer, true); assert.equal(hooks2.length, 1)
     hooks2[0](); assert.equal(existsSync(c.npmEntry), false); assert.equal(existsSync(c.pkgEntry), false)
     assert.match(readFileSync(join(home, 'state', PKG, 'fleet-notify.log'), 'utf8'), /cache refresh: removed 2 stale cache entries/)
   } finally { resetArmed(); rmSync(c.top, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }

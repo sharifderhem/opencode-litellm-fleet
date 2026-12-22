@@ -4,7 +4,7 @@ import { mkdir, readFile, rmdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { health, stateDir } from '../health.js'
 import { plan } from './actions.js'
-import { client } from './client.js'
+import { client, ManagementError } from './client.js'
 import { atomic, globalDirectory, loadConfig, parseConfig, trusted } from './config.js'
 import { inventory, runtimeInventory } from './inventory.js'
 import type { State } from './types.js'
@@ -46,15 +46,15 @@ async function manage(
     await mkdir(lock)
   }
   try {
-    const config = await loadConfig(globalDirectory())
-    if (
-      !config ||
-      !trusted(config.data, origin, String(ctx.options?.provider ?? 'litellm')) ||
-      process.env.OPENCODE_CONFIG_DIR ||
-      process.env.OPENCODE_CONFIG ||
-      process.env.OPENCODE_CONFIG_CONTENT
-    )
-      return health.set('management', 'skipped:global provider not verified')
+    if (process.env.OPENCODE_CONFIG_DIR || process.env.OPENCODE_CONFIG || process.env.OPENCODE_CONFIG_CONTENT)
+      return health.set('management', 'skipped:custom OpenCode config environment')
+    const config = await loadConfig(globalDirectory()).catch((error) => {
+      const known = ['Invalid JSONC', 'Ambiguous JSONC', 'Unsafe config', 'Multiple configuration files']
+      throw new ManagementError(known.includes(error?.message) ? error.message : 'cannot read global config')
+    })
+    if (!config) return health.set('management', 'skipped:missing global opencode.json or opencode.jsonc')
+    if (!trusted(config.data, origin, String(ctx.options?.provider ?? 'litellm')))
+      return health.set('management', 'skipped:global provider not verified', 'check Fleet and provider in global config')
     const api = client(origin, key, signal)
     let state = await loadState(path)
     let text = config.text
@@ -118,7 +118,7 @@ async function manage(
     health.set(
       'management',
       writeFailed ? 'failed:configuration write stopped' : 'ok',
-      results.length + ' operations checked',
+      'device ' + state.device.slice(0, 8) + ', ' + results.length + ' operations checked',
     )
   } finally {
     await rmdir(lock)
@@ -133,7 +133,9 @@ export async function startManagement(
   if (ctx.options?.management === false) return health.set('management', 'skipped:disabled locally')
   // OpenCode can invoke setup before its provider registry is populated.
   const lookup = async () =>
-    (await ctx.provider.list()).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
+    (await ctx.provider.list().catch(() => {
+      throw new ManagementError('provider lookup failed')
+    })).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
   let provider = await lookup()
   for (const ms of [250, 750, 2000, 4000]) {
     if (provider?.settings?.baseURL) break
@@ -141,18 +143,31 @@ export async function startManagement(
     provider = await lookup()
   }
   const base = provider?.settings?.baseURL
-  if (!provider || typeof base !== 'string' || !base.startsWith('https://'))
+  if (!provider) return health.set('management', 'skipped:provider not found', 'check the Fleet provider ID')
+  if (typeof base !== 'string' || !base.startsWith('https://'))
     return health.set('management', 'skipped:no HTTPS provider')
   const origin = new URL(base).origin
-  if ((await discover(origin)).management !== 'v1') return health.set('management', 'skipped:not advertised')
+  const discovery = await discover(origin).catch(() => {
+    throw new ManagementError('Hub discovery failed')
+  })
+  if (discovery.management !== 'v1') return health.set('management', 'skipped:not advertised')
   signal.throwIfAborted()
   let key = provider.settings?.apiKey
   if (provider.integrationID) {
-    const connection = await ctx.integration.connection.active(provider.integrationID)
-    const credential = connection && (await ctx.integration.connection.resolve(connection))
-    if (credential?.type === 'key') key = credential.key
+    try {
+      const connection = await ctx.integration.connection.active(provider.integrationID)
+      const credential = connection && (await ctx.integration.connection.resolve(connection))
+      if (credential?.type === 'key') key = credential.key
+    } catch {
+      throw new ManagementError('provider credential lookup failed')
+    }
   }
   if (typeof key !== 'string' || !key.trim() || key.includes('{'))
     return health.set('management', 'skipped:no provider key')
   await manage(origin, key, ctx, signal)
+}
+
+export function managementFailure(error: unknown) {
+  // Provider exceptions and network responses may contain secrets. Never include their text.
+  health.set('management', error instanceof ManagementError ? `failed:${error.message}` : 'failed:startup sync failed')
 }

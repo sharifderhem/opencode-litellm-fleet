@@ -1,16 +1,21 @@
 import { anySignal, readBytes } from '../gateway.js'
 import type { Work } from './types.js'
 
+// Only fixed stage labels and numeric HTTP status codes may reach diagnostics.
+export class ManagementError extends Error {}
+
 export function client(origin: string, key: string, signal: AbortSignal) {
-  async function post(endpoint: string, payload: object) {
+  async function post(endpoint: 'sync' | 'report', payload: object) {
     const response = await fetch(origin + '/dashboard/api/fleet-management/' + endpoint, {
       method: 'POST',
       redirect: 'error',
       signal: anySignal([signal, AbortSignal.timeout(10000)]),
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }).catch(() => {
+      throw new ManagementError(endpoint + ' could not reach Hub')
     })
-    if (!response.ok) throw Error('Management request rejected')
+    if (!response.ok) throw new ManagementError(endpoint + ' HTTP ' + response.status)
     return response
   }
   return {
@@ -31,7 +36,7 @@ export function client(origin: string, key: string, signal: AbortSignal) {
         ) ||
         new Set(actions.map((a) => a.id)).size !== actions.length
       )
-        throw Error('Invalid assignments')
+        throw new ManagementError('Invalid assignments')
       return actions
     },
     async report(payload: object) {

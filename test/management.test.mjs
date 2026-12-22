@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { client } from '../src/management/client.js'
 import { plan } from '../src/management/actions.js'
 import { atomic, globalDirectory, loadConfig, parseConfig, trusted } from '../src/management/config.js'
-import { startManagement } from '../src/management/index.js'
+import { startManagement, managementFailure } from '../src/management/index.js'
 import { sanitized } from '../src/management/inventory.js'
 import { resolveConfig, startupDiscovery } from '../src/config.js'
 
@@ -105,7 +105,7 @@ test('startup sync discovers management, persists a lost report and skips replay
   await startManagement(ctx, async () => ({}), new AbortController().signal)
   assert.equal(syncs, 0)
   const run = () => startManagement(ctx, discover, new AbortController().signal)
-  await assert.rejects(run())
+  await assert.rejects(run(), /report HTTP 503/)
   assert.equal(report.inventory.config.model, 'hub/forced')
   await writeFile(
     file,
@@ -291,4 +291,20 @@ test('duplicate Fleet settings cannot bypass a global opt-out', () => {
     plugin: ['opencode-fleet-notify@latest', ['opencode-fleet-notify@latest', { management: false }]],
   }
   assert.equal(trusted(config, 'https://hub.test'), false)
+})
+
+test('management reports safe failure stages without keys, raw errors or response bodies', async (t) => {
+  const { health } = await import('../src/health.js')
+  const signal = new AbortController().signal
+  const secret = 'private-fixture-value'
+  const api = client('https://hub.test', secret, signal)
+  t.mock.method(globalThis, 'fetch', async () => new Response(secret, { status: 401 }))
+  await api.sync({}).catch(managementFailure)
+  assert.match(health.report(), /failed:sync HTTP 401/)
+  assert.equal(health.report().includes(secret), false)
+  const ctx = { provider: { list: async () => ({ data: [{ id: 'litellm', settings: { baseURL: 'https://hub.test' } }] }) } }
+  await startManagement(ctx, async () => { throw Error(secret) }, signal).catch(managementFailure)
+  assert.match(health.report(), /failed:Hub discovery failed/)
+  managementFailure(new Error(secret))
+  assert.equal(health.report().includes(secret), false)
 })

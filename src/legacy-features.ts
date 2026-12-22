@@ -145,6 +145,7 @@ export function withLegacyFeatures(notifications: Plugin): Plugin {
   return async (input, options) => {
     const client = (input as { client?: unknown }).client
     health.loaded('v1', detectV1Capabilities(client))
+    health.set('management', 'skipped:requires OpenCode v2 plugin host')
     const globalHealth = (client as any)?.global?.health
     if (typeof globalHealth === 'function') void Promise.resolve(globalHealth.call((client as any).global)).then((r: any) => { const v = r?.data?.version ?? r?.version; if (typeof v === 'string') health.host.version = v }).catch(() => {})
     // Features and notifications are isolated from each other and from the host.

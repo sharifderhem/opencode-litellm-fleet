@@ -1,4 +1,4 @@
-import { startManagement } from "./management/index.js"
+import { startManagement, managementFailure } from "./management/index.js"
 import { createHash } from "node:crypto"
 import { Plugin } from "@opencode/plugin"
 import { FleetNotify } from "./legacy.js"
@@ -21,7 +21,7 @@ const definition = Plugin.define({
     const management = new AbortController()
     const disposers: Array<() => Promise<void>> = []
     const managed = startManagement(ctx, discover, management.signal)
-      .catch(() => health.set("management", "failed:startup sync failed"))
+      .catch(managementFailure)
     const caps = detectV2Capabilities(ctx)
     health.loaded("v2", caps, hostVersion(ctx))
     // Each feature is isolated: a failure in one never reaches the others or the host.

@@ -34,7 +34,6 @@ export type Env = {
 }
 
 export const LOG_CAP_BYTES = 128 * 1024
-const DAY_MS = 24 * 60 * 60 * 1000
 
 function readVersion(): string {
   // src/ and dist/ both sit one level below the package root.
@@ -210,8 +209,7 @@ const packageRoot = (e: Env) => e.packageRoot ?? fileURLToPath(new URL('..', imp
 
 /**
  * When a newer release exists, schedule removal of this plugin's own stale
- * OpenCode cache entry for process exit (see refresh.ts). Also runs when the
- * 24h check is throttled, so a start that never exited cleanly retries.
+ * OpenCode cache entry for process exit (see refresh.ts).
  */
 function armRefresh(h: Health, options: Record<string, unknown>, current: string): void {
   try {
@@ -230,20 +228,17 @@ function armRefresh(h: Health, options: Record<string, unknown>, current: string
 export type UpdateResult = { checked: boolean; latest?: string; newer: boolean; reason?: string }
 
 /**
- * Query the public npm registry (no credentials), at most once per ~24h.
+ * Query the public npm registry without credentials on every startup.
  * Never throws; a short timeout bounds the request.
  */
 export async function checkForUpdate(h: Health, options: Record<string, unknown> = {}, current = VERSION): Promise<UpdateResult> {
   const { env, now } = resolved(h.e)
   if (options.updateCheck === false || env.FLEET_NOTIFY_UPDATE_CHECK === '0') return { checked: false, newer: false, reason: 'disabled' }
+  // Keep the last version for offline diagnostics and startup inventory only.
   const file = updateFile(h.e)
   try {
     const cached = JSON.parse(readFileSync(file, 'utf8')) as { checkedAt?: number; latest?: string }
     if (typeof cached.latest === 'string') { h.latest = cached.latest; h.checkedAt = cached.checkedAt }
-    if (typeof cached.checkedAt === 'number' && now() - cached.checkedAt >= 0 && now() - cached.checkedAt < DAY_MS) {
-      armRefresh(h, options, current)
-      return { checked: false, latest: h.latest, newer: false, reason: 'throttled' }
-    }
   } catch { /* No previous check. */ }
   try {
     const fetcher = h.e.fetch ?? fetch
@@ -254,12 +249,12 @@ export async function checkForUpdate(h: Health, options: Record<string, unknown>
     const latest = (await response.json() as { version?: unknown }).version
     if (typeof latest !== 'string' || !/^\d+\.\d+\.\d+/.test(latest)) throw new Error('unexpected registry response')
     h.latest = latest; h.checkedAt = now()
-    try { mkdirSync(resolved(h.e).path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ checkedAt: h.checkedAt, latest })) } catch { /* Throttle state is optional. */ }
+    try { mkdirSync(resolved(h.e).path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ checkedAt: h.checkedAt, latest })) } catch { /* Offline diagnostics are optional. */ }
     const newer = isNewer(latest, current)
     if (newer) { armRefresh(h, options, current); h.updateNotice = updateAdvice(latest, current, h.e, h.refresh && h.refresh.state !== 'disabled' ? h.refresh : undefined); h.log('warn', `update available: ${latest} (running ${current})`) }
     return { checked: true, latest, newer }
   } catch (error) {
-    // Offline is normal: record quietly and retry next start (not throttled).
+    // Offline is normal: record quietly and retry next start without evicting the working plugin.
     h.log('info', `update check failed: ${errorText(error)}`)
     return { checked: true, newer: false, reason: `failed:${errorText(error)}` }
   }

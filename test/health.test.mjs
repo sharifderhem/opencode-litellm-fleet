@@ -56,7 +56,7 @@ test('Log is one masked file, size capped with a single backup', async () => {
   } finally { await done() }
 })
 
-test('Update check: newer version found, throttled for a day, cached', async () => {
+test('Update check: a new startup sees a release immediately despite a fresh cached result', async () => {
   const { h, done } = await tmpHealth(); const calls = []
   let clock = 1_000_000; h.e.now = () => clock; h.e.fetch = registry('0.9.0', calls)
   try {
@@ -65,10 +65,14 @@ test('Update check: newer version found, throttled for a day, cached', async () 
     assert.equal(calls.length, 1); assert.equal(calls[0].init.headers.Authorization, undefined)
     assert.match(calls[0].url, /^https:\/\/registry\.npmjs\.org\/opencode-fleet-notify\/latest$/)
     assert.match(h.updateNotice, /opencode plugin update opencode-fleet-notify/); assert.match(h.updateNotice, /opencode-fleet-notify@0\.9\.0/)
-    assert.equal((await checkForUpdate(h, {}, '0.8.0')).reason, 'throttled'); assert.equal(calls.length, 1)
-    clock += 25 * 3600_000
-    assert.equal((await checkForUpdate(h, {}, '0.9.0')).newer, false); assert.equal(calls.length, 2)
-    assert.match(h.report(), /latest known on npm: 0\.9\.0/)
+    clock += 1000
+    const next = new Health({ ...h.e, fetch: registry('0.10.0', calls) })
+    const second = await checkForUpdate(next, {}, '0.9.0')
+    assert.deepEqual(second, { checked: true, newer: true, latest: '0.10.0' })
+    assert.equal(calls.length, 2)
+    assert.match(next.report(), /latest known on npm: 0\.10\.0/)
+    assert.equal((await checkForUpdate(new Health(next.e), {}, '0.10.0')).newer, false)
+    assert.equal(calls.length, 3)
   } finally { await done() }
 })
 

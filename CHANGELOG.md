@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Check npm in the background at every startup. A fresh newer result schedules
+  the existing exit-time cache refresh. Offline starts retain the installed copy.
+- Report management startup stages and HTTP status codes without raw errors.
+
 ## 0.10.0
 
 - Optional Fleet Management for OpenCode 2. A trusted Hub can request filtered

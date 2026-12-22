@@ -65,6 +65,29 @@ Local state and the last backup under the plugin's state directory in
 share them. Undo restores the previous file only if no later edits occurred.
 Use `/fleet-doctor` to inspect startup status.
 
+## Troubleshooting a missing device
+
+Fully quit OpenCode, including the server that hosts the plugin. Reopen it,
+wait a few seconds, then enter `/fleet-doctor` in OpenCode. If the report does
+not display, check the latest load and management lines in `fleet-notify.log`
+under `~/.local/state/opencode-fleet-notify` or
+`%LOCALAPPDATA%\opencode-fleet-notify` on Windows. An explicit
+`XDG_STATE_HOME` overrides the default state root.
+
+- Verify the **loaded** plugin is 0.10.0 or later and the entry mode is v2.
+  An `@latest` entry can still load an older cached build. On OpenCode 2,
+  run `opencode plugin update opencode-fleet-notify` in a terminal, then quit
+  and relaunch. Check for a version pin if the old version persists.
+- For a skipped check, verify the global config contains the Fleet plugin
+  and matching HTTPS provider (default ID `litellm`), the provider key is
+  available, and the intended Hub advertises management. Respect local
+  opt-outs. Custom config environment overrides skip management.
+- If management reports success, refresh Fleet on the same Hub and verify
+  the account owning the provider key. The short device ID in newer reports
+  corresponds to the device suffix in the app.
+- For failures, share just the loaded versions, entry mode and management
+  line with the administrator. Never share keys, backups or raw settings.
+
 ## LiteLLM skills, MCP, and model metadata
 
 The plugin automatically reads LiteLLM's existing `/claude-code/plugins` and
@@ -185,9 +208,9 @@ option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`. Versions before 0.
 manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/opencode/packages/opencode-fleet-notify@*`
 (with OpenCode closed).
 
-- **Update notice.** At startup the plugin makes one short, unauthenticated request to
-  the public npm registry (`/opencode-fleet-notify/latest`, 4 s timeout, at most once per
-  24 h, failures ignored). If a newer version exists it shows a toast (OpenCode 1.x server
+- **Update notice.** On every startup the plugin checks the public npm registry in the background
+  (`/opencode-fleet-notify/latest`, no credentials, 4 s timeout). If npm is unavailable, the
+  installed copy stays in place and the next startup retries. If a newer version exists it shows a toast (OpenCode 1.x server
   toast; 2.x terminal toast; otherwise the log, `/fleet-doctor`, and `sessionMessages`
   when enabled). When the cache refresh is active it says to restart OpenCode; otherwise it
   gives the manual fix: pin the exact version; `opencode plugin update
