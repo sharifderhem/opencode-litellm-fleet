@@ -1,3 +1,5 @@
+import { PACKAGE_NAME, VERSION } from "./health.js"
+
 export type Notice = {
   id: string
   type: "notification"
@@ -77,7 +79,7 @@ export function createNotifications(options: {
     try {
       const response = await request(`${options.url.replace(/\/+$/, "")}${path}`, {
         ...init, redirect: "error", signal: abort.signal,
-        headers: { Authorization: `Bearer ${options.apiKey}`, "X-Fleet-Client": "opencode-fleet-notify/0.5.0", ...init.headers },
+        headers: { Authorization: `Bearer ${options.apiKey}`, "X-Fleet-Client": `${PACKAGE_NAME}/${VERSION}`, ...init.headers },
       })
       // Keep the deadline active while reading the body, not only the headers.
       const body = await response.arrayBuffer()

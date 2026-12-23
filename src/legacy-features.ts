@@ -54,7 +54,7 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
     config.command ??= {}
     if (config.command['fleet-doctor']) return
     config.command['fleet-doctor'] = {
-      description: 'Show opencode-fleet-notify version, host info, and per-feature status',
+      description: 'Show LiteLLM Fleet version, host info, and per-feature status',
       template: `Use the read tool to read the file ${doctorFile(health.e)} and print its entire contents exactly as written in a code block. Do nothing else and add no commentary.`,
     }
   }

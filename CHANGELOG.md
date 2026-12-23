@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Rename the npm package to `opencode-litellm-fleet`. Keep the existing OpenCode
+  ID, commands, options and device state. Both names are protected from Fleet edits.
+- The old package can migrate eligible managed OpenCode 2 installations after
+  checking registry availability. Preserve JSONC, plugin options and undo history.
+
 ## 0.10.2
 
 - Detect home and explicit OpenCode user configuration paths on startup.

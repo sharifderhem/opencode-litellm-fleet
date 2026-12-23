@@ -4,9 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { locateCacheEntry, planRefresh, purgeStale, armPurge, resetArmed } from '../src/refresh.ts'
-import { Health, checkForUpdate, updateAdvice } from '../src/health.ts'
+import { Health, PACKAGE_NAME, checkForUpdate, updateAdvice } from '../src/health.ts'
 
-const PKG = 'opencode-fleet-notify'
+const PKG = PACKAGE_NAME
 const pkgJson = (dir, version) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: PKG, version })) }
 
 /** Builds both OpenCode cache layouts under <tmp>/opencode and returns the paths. */
@@ -95,7 +95,7 @@ test('Update check arms the refresh, rechecks on startup, and reports it in the 
     const h2 = new Health({ home, env: { XDG_STATE_HOME: join(home, 'state') }, now: () => clock + 1000, fetch: registry('0.9.1'), packageRoot: c.npmPkg, onExit: fn => hooks2.push(fn) })
     assert.equal((await checkForUpdate(h2, {}, '0.6.1')).newer, true); assert.equal(hooks2.length, 1)
     hooks2[0](); assert.equal(existsSync(c.npmEntry), false); assert.equal(existsSync(c.pkgEntry), false)
-    assert.match(readFileSync(join(home, 'state', PKG, 'fleet-notify.log'), 'utf8'), /cache refresh: removed 2 stale cache entries/)
+    assert.match(readFileSync(join(home, 'state', 'opencode-fleet-notify', 'fleet-notify.log'), 'utf8'), /cache refresh: removed 2 stale cache entries/)
   } finally { resetArmed(); rmSync(c.top, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
 })
 

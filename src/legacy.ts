@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises"
 import type { Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin"
 
-import { health, VERSION } from "./health.js"
+import { health, PACKAGE_NAME, VERSION } from "./health.js"
 const SERVICE = "fleet-notify"
 const POLL_INTERVAL_MS = 90_000
 const POLL_JITTER = 0.2
@@ -332,7 +332,7 @@ export const FleetNotify: Plugin = async ({ client }, options) => {
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
-          "X-Fleet-Client": `opencode-fleet-notify/${VERSION}`,
+          "X-Fleet-Client": `${PACKAGE_NAME}/${VERSION}`,
         },
         body: JSON.stringify({ action: "ack" }),
         signal: AbortSignal.timeout(10000),
@@ -452,7 +452,7 @@ export const FleetNotify: Plugin = async ({ client }, options) => {
     try {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${apiKey}`,
-        "X-Fleet-Client": `opencode-fleet-notify/${VERSION}`,
+        "X-Fleet-Client": `${PACKAGE_NAME}/${VERSION}`,
       }
       if (state.lastEtag) headers["If-None-Match"] = state.lastEtag
       const query = initial ? "" : "?types=notification"

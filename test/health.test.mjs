@@ -33,7 +33,7 @@ test('State and log paths honor XDG and Windows-style homes', () => {
   assert.equal(stateDir({ home: '/home/u', env: { XDG_STATE_HOME: '/x' }, platform: 'linux' }), '/x/opencode-fleet-notify')
   assert.equal(logFile({ home: 'C:\\Users\\dev', env: {}, platform: 'win32' }), 'C:\\Users\\dev\\AppData\\Local\\opencode-fleet-notify\\fleet-notify.log')
   assert.equal(logFile({ home: 'C:\\Users\\dev', env: { LOCALAPPDATA: 'D:\\L' }, platform: 'win32' }), 'D:\\L\\opencode-fleet-notify\\fleet-notify.log')
-  assert.match(updateAdvice('9.9.9', '0.8.0', { home: 'C:\\Users\\dev', env: {}, platform: 'win32' }), /C:\\Users\\dev\\\.cache\\opencode\\packages\\opencode-fleet-notify@latest/)
+  assert.match(updateAdvice('9.9.9', '0.8.0', { home: 'C:\\Users\\dev', env: {}, platform: 'win32' }), /C:\\Users\\dev\\\.cache\\opencode\\packages\\(?:opencode-fleet-notify|opencode-litellm-fleet)@latest/)
 })
 
 test('Secrets are masked in text', () => {
@@ -63,8 +63,8 @@ test('Update check: a new startup sees a release immediately despite a fresh cac
     const first = await checkForUpdate(h, {}, '0.8.0')
     assert.deepEqual([first.checked, first.newer, first.latest], [true, true, '0.9.0'])
     assert.equal(calls.length, 1); assert.equal(calls[0].init.headers.Authorization, undefined)
-    assert.match(calls[0].url, /^https:\/\/registry\.npmjs\.org\/opencode-fleet-notify\/latest$/)
-    assert.match(h.updateNotice, /opencode plugin update opencode-fleet-notify/); assert.match(h.updateNotice, /opencode-fleet-notify@0\.9\.0/)
+    assert.match(calls[0].url, /^https:\/\/registry\.npmjs\.org\/(?:opencode-fleet-notify|opencode-litellm-fleet)\/latest$/)
+    assert.match(h.updateNotice, /opencode plugin update (?:opencode-fleet-notify|opencode-litellm-fleet)/); assert.match(h.updateNotice, /(?:opencode-fleet-notify|opencode-litellm-fleet)@0\.9\.0/)
     clock += 1000
     const next = new Health({ ...h.e, fetch: registry('0.10.0', calls) })
     const second = await checkForUpdate(next, {}, '0.9.0')
@@ -192,7 +192,7 @@ test('V2 entry registers /fleet-doctor, reports without a gateway, and survives 
     await until(() => command, 'doctor command')
     await command.execute({ sessionID: 's1', prompt: { text: '' } })
     assert.equal(sent[0].sessionID, 's1'); assert.equal(sent[0].resume, false)
-    for (const expect of [`opencode-fleet-notify ${VERSION}`, 'mode v2', 'notifications', 'skills', 'mcp', 'disabled by plugin option', 'log file:']) assert.ok(sent[0].text.includes(expect), expect)
+    for (const expect of [`${pkg.name} ${VERSION}`, 'mode v2', 'notifications', 'skills', 'mcp', 'disabled by plugin option', 'log file:']) assert.ok(sent[0].text.includes(expect), expect)
   } finally { await (await dispose)() }
   // Host with none of the optional APIs: setup must not throw.
   const bare = { options: {}, location: { directory: '/tmp' } }
@@ -245,7 +245,7 @@ test('V1: update notice uses TUI toast when available and is silent without it',
   const client = { tui: { showToast: async t => { toasts.push(t) } } }
   await withLegacyFeatures(async () => ({}))({ directory: '/tmp', client }, { skills: false, mcp: false, modelMetadata: false })
   await until(() => toasts.length, 'toast')
-  assert.equal(toasts[0].body.variant, 'warning'); assert.match(toasts[0].body.message, /opencode plugin update opencode-fleet-notify/)
+  assert.equal(toasts[0].body.variant, 'warning'); assert.match(toasts[0].body.message, /opencode plugin update (?:opencode-fleet-notify|opencode-litellm-fleet)/)
   h.e = { fetch: registry('99.0.0'), env: { XDG_STATE_HOME: join(tmpdir(), `fleet-upd2-${process.pid}-${Date.now()}`) } }
   await withLegacyFeatures(async () => ({}))({ directory: '/tmp', client: {} }, { skills: false, mcp: false, modelMetadata: false })
   await sleep(30) // no toast API: must simply not throw

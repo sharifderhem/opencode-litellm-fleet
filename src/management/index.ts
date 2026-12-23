@@ -2,10 +2,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rmdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { health, stateDir } from '../health.js'
+import { fileURLToPath } from 'node:url'
+import { locateCacheEntry } from '../refresh.js'
+import { FLEET_NAME, LEGACY_NAME, PACKAGE_NAME, health, stateDir } from '../health.js'
 import { plan } from './actions.js'
 import { client, ManagementError } from './client.js'
-import { atomic, parseConfig, resolveUserConfig } from './config.js'
+import { atomic, parseConfig, renamedFleet, resolveUserConfig } from './config.js'
 import { inventory, runtimeInventory } from './inventory.js'
 import type { State } from './types.js'
 
@@ -27,6 +29,7 @@ async function manage(
   ctx: import('@opencode/plugin').Plugin.Context,
   signal: AbortSignal,
   supportsAccess: boolean,
+  migrate: boolean,
 ) {
   const root = join(stateDir(), 'management')
   if (!isAbsolute(root)) return health.set('management', 'skipped:invalid state directory')
@@ -160,6 +163,35 @@ async function manage(
         await save(state)
       }
     }
+    // Only an authenticated, writable Hub client running the old npm @latest
+    // package can migrate. Neither the server nor a project chooses the destination.
+    if (migrate && !writeFailed && PACKAGE_NAME === LEGACY_NAME && eligibleForRename(ctx.options ?? {})) {
+      try {
+        const updated = renamedFleet(text)
+        if (updated && (await replacementAvailable())) {
+          const current = await resolveSource()
+          if (current?.file?.path !== config.path || current.file.text !== text) throw Error()
+          signal.throwIfAborted()
+          const backup = state.backup
+          const before = backup?.after === text ? renamedFleet(backup.before) : undefined
+          await atomic(path + '.backup', text)
+          await atomic(config.path, updated, text)
+          if (backup && before) {
+            state.backup = { ...backup, before, after: updated }
+            await save(state)
+          }
+          health.log(
+            'info',
+            'Fleet package changed to ' + FLEET_NAME + '@latest. Restart OpenCode to load it.',
+          )
+        }
+      } catch {
+        health.log(
+          'warn',
+          'Fleet package migration incomplete. Check the configured package before restarting.',
+        )
+      }
+    }
     health.set(
       'management',
       writeFailed ? 'failed:configuration write stopped' : 'ok',
@@ -172,7 +204,9 @@ async function manage(
 
 export async function startManagement(
   ctx: import('@opencode/plugin').Plugin.Context,
-  discover: (origin: string) => Promise<{ management?: unknown; config_access?: unknown }>,
+  discover: (
+    origin: string,
+  ) => Promise<{ management?: unknown; config_access?: unknown; fleet_package?: unknown }>,
   signal: AbortSignal,
 ) {
   if (ctx.options?.management === false) return health.set('management', 'skipped:disabled locally')
@@ -211,7 +245,14 @@ export async function startManagement(
   }
   if (typeof key !== 'string' || !key.trim() || key.includes('{'))
     return health.set('management', 'skipped:no provider key')
-  await manage(origin, key, ctx, signal, discovery.config_access === true)
+  await manage(
+    origin,
+    key,
+    ctx,
+    signal,
+    discovery.config_access === true,
+    discovery.fleet_package === FLEET_NAME,
+  )
 }
 
 export function managementFailure(error: unknown) {
@@ -220,4 +261,32 @@ export function managementFailure(error: unknown) {
     'management',
     error instanceof ManagementError ? `failed:${error.message}` : 'failed:startup sync failed',
   )
+}
+
+export function eligibleForRename(
+  options: Record<string, unknown>,
+  root = fileURLToPath(new URL('../../', import.meta.url)),
+  env = process.env,
+) {
+  return (
+    options.autoRefresh !== false &&
+    options.updateCheck !== false &&
+    options.management !== false &&
+    env.FLEET_NOTIFY_AUTO_REFRESH !== '0' &&
+    env.FLEET_NOTIFY_UPDATE_CHECK !== '0' &&
+    (!env.npm_config_registry || /^https:\/\/registry\.npmjs\.org\/?$/.test(env.npm_config_registry)) &&
+    locateCacheEntry(root, LEGACY_NAME)?.spec === 'latest'
+  )
+}
+
+export async function replacementAvailable() {
+  const registry = 'https://registry.npmjs.org/' + FLEET_NAME
+  const init = { signal: AbortSignal.timeout(5000), redirect: 'error' as const }
+  const res = await fetch(registry + '/latest', init)
+  if (!res.ok) return false
+  const pkg = (await res.json()) as { name?: string; version?: string; dist?: { tarball?: string } }
+  if (pkg.name !== FLEET_NAME || !/^\d+\.\d+\.\d+$/.test(pkg.version ?? '')) return false
+  const url = registry + '/-/' + FLEET_NAME + '-' + pkg.version + '.tgz'
+  if (pkg.dist?.tarball !== url) return false
+  return (await fetch(url, { ...init, method: 'HEAD' })).ok
 }

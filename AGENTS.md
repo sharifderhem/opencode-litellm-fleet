@@ -1,11 +1,11 @@
-# AGENTS.md — opencode-fleet-notify
+# AGENTS.md — opencode-litellm-fleet
 
 Context that is not obvious from reading the code. For usage and options see `README.md`;
 for release history see `CHANGELOG.md`.
 
 ## What this is
 
-An open-source **OpenCode plugin** (npm `opencode-fleet-notify`, MIT) that the team's developers
+An open-source **OpenCode plugin** (npm `opencode-litellm-fleet`, MIT) that the team's developers
 load into OpenCode. It talks to the AI Hub (`https://rts.ai-hub.center`) and does four things:
 
 1. **Notifications** from the dashboard backend's fleet feed (`ai-dashboard/backend/modules/fleet/`
@@ -21,7 +21,7 @@ Only OpenCode is supported (terminal, desktop, web/`serve`). Other harnesses are
 ## Not in this monorepo's git
 
 This repo is cloned at `AI-Hub-1/opencode-fleet-notify/` but is **gitignored by the monorepo** and has
-its own remote (`github.com/sharifderhem/opencode-fleet-notify`). Commit and push here, not in the
+its own remote (`github.com/sharifderhem/opencode-litellm-fleet`). Commit and push here, not in the
 monorepo. Project status and the compatibility matrix live in the monorepo at
 `docs/fleet_docs/plan.md` (and `features_research.md`); update them there.
 
@@ -87,7 +87,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   host or desktop checks.
 - **OpenCode never refreshes `name@latest`** once cached (1.x never; 2.x only from 2.4.0). Since 0.9.1
   the plugin heals itself (`src/refresh.ts`): when the update check sees a newer release it deletes
-  its own `opencode-fleet-notify@latest` cache entry (both `npm/` and `packages/` layouts) **at process
+  its own `opencode-litellm-fleet@latest` cache entry (both `npm/` and `packages/` layouts) **at process
   exit**, found from `import.meta.url`, so the next start reinstalls. Rules to keep: only the exact
   `@latest` entry under `.../opencode/{npm,packages}/`, never pins/local paths/other plugins, never
   while running (lazy imports and the separate TUI load), skip entries already holding the latest copy,
@@ -123,6 +123,11 @@ npm run test:desktop              # needs OpenCode desktop installed
 ```
 
 ## Releasing
+
+The canonical package is `opencode-litellm-fleet`. Keep the internal plugin
+ID and state directory stable. The 0.11.0 transition tarball uses the same build
+with only the manifest name set to `opencode-fleet-notify`. Publish future
+releases under the canonical name unless a bridge fix is explicitly needed.
 
 1. Bump `package.json` and `package-lock.json` (`npm version X.Y.Z --no-git-tag-version`), add a
    `CHANGELOG.md` entry, update `README.md` for behavior changes.

@@ -14,6 +14,7 @@ import {
   type Node,
   type ParseError,
 } from 'jsonc-parser'
+import { FLEET_NAME, LEGACY_NAME } from '../health.js'
 import type { Config } from './types.js'
 
 export function globalDirectory(platform = process.platform, home = homedir(), env = process.env) {
@@ -188,7 +189,10 @@ function trustedLayers(layers: Config[], origin: string, selected: string) {
     if (!Array.isArray(entries)) return false
     const matching = entries.filter((entry) => {
       const spec = Array.isArray(entry) ? entry[0] : (entry?.package ?? entry)
-      return typeof spec === 'string' && /(?:^|[/\\])opencode-fleet-notify(?:@[^/]+)?$/.test(spec)
+      return (
+        typeof spec === 'string' &&
+        /(?:^|[/\\])(?:opencode-fleet-notify|opencode-litellm-fleet)(?:@[^/]+)?$/.test(spec)
+      )
     })
     if (matching.length > 1) return false
     if (matching.length) {
@@ -234,4 +238,41 @@ export function removeEntry(text: string, path: (string | number)[]) {
     }
   }
   return applyEdits(text, edits)
+}
+
+// Change exactly one package token. Never rewrite comments, option values, or other plugins.
+export function renamedFleet(text: string): string | undefined {
+  const data = parseConfig(text)
+  if ('plugin' in data && 'plugins' in data) return
+  const key = 'plugins' in data ? 'plugins' : 'plugin'
+  const entries = data[key]
+  if (!Array.isArray(entries)) return
+  let path: (string | number)[] | undefined
+  for (const [index, entry] of entries.entries()) {
+    const tuple = Array.isArray(entry)
+    const spec = tuple ? entry[0] : (entry?.package ?? entry)
+    if (typeof spec !== 'string' || !/^(?:opencode-fleet-notify|opencode-litellm-fleet)(?:@|$)/.test(spec))
+      continue
+    if (path || spec !== LEGACY_NAME + '@latest') return
+    const options = tuple ? entry[1] : entry.options
+    if (
+      options?.management === false ||
+      options?.autoRefresh === false ||
+      options?.updateCheck === false ||
+      entry.enabled === false ||
+      entry.version !== undefined
+    )
+      return
+    path = [key, index]
+    if (tuple) path.push(0)
+    else if (typeof entry === 'object') path.push('package')
+  }
+  if (!path) return
+  const node = findNodeAtLocation(parseTree(parserText(text), [], { allowTrailingComma: true })!, path)
+  if (!node || node.type !== 'string' || node.value !== LEGACY_NAME + '@latest') return
+  return (
+    text.slice(0, node.offset) +
+    JSON.stringify(FLEET_NAME + '@latest') +
+    text.slice(node.offset + node.length)
+  )
 }

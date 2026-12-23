@@ -12,10 +12,16 @@ import {
   globalDirectory,
   loadConfig,
   parseConfig,
+  renamedFleet,
   trusted,
   userPaths,
 } from '../src/management/config.js'
-import { startManagement, managementFailure } from '../src/management/index.js'
+import {
+  startManagement,
+  managementFailure,
+  eligibleForRename,
+  replacementAvailable,
+} from '../src/management/index.js'
 import { sanitized } from '../src/management/inventory.js'
 import { resolveConfig, startupDiscovery } from '../src/config.js'
 
@@ -437,4 +443,78 @@ test('startup checks in only verified user profiles and scopes undo to one file'
   await run()
   assert.equal(await readFile(file, 'utf8'), settings)
   assert.equal(new Set(requests.map((r) => r.device_id)).size, 1)
+})
+
+test('migration changes only the package token in JSONC for all entry formats', () => {
+  for (const entry of [
+    '"opencode-fleet-notify@latest"',
+    '["opencode-fleet-notify@latest", {"provider":"litellm"}]',
+    '{"package":"opencode-fleet-notify@latest","options":{"keep":42}}',
+  ]) {
+    const input =
+      '\uFEFF{\r\n // opencode-fleet-notify@latest\r\n "plugins":[' +
+      entry +
+      ', "personal@1",], "note":"opencode-fleet-notify@latest",}'
+    const updated = renamedFleet(input)
+    assert.equal(
+      updated,
+      input.replace(
+        entry + ', "personal',
+        entry.replace('opencode-fleet-notify', 'opencode-litellm-fleet') + ', "personal',
+      ),
+    )
+    assert.equal(renamedFleet(updated), undefined)
+  }
+  const next = renamedFleet(original)
+  assert.ok(trusted(parseConfig(next), 'https://hub.test', 'litellm') === false)
+  const config = parseConfig(next)
+  config.provider.litellm = config.provider.hub
+  assert.ok(trusted(config, 'https://hub.test'))
+  assert.equal(
+    plan(next, { ...op('plugin', '1.0.0', 'force'), name: 'opencode-litellm-fleet' }, { owned: {} }).status,
+    'unsupported',
+  )
+})
+test('migration skips conflicting entries, explicit opt-outs, local paths and pins', () => {
+  const old = 'opencode-fleet-notify@latest'
+  for (const plugin of [
+    ['opencode-fleet-notify'],
+    ['opencode-fleet-notify@0.10.2'],
+    ['./' + old],
+    [old, old],
+    [old, 'opencode-litellm-fleet@latest'],
+    [[old, { management: false }]],
+    [[old, { autoRefresh: false }]],
+    [{ package: old, options: { updateCheck: false } }],
+    [{ package: old, enabled: false }],
+  ]) {
+    assert.equal(renamedFleet(JSON.stringify({ plugin })), undefined)
+  }
+  const root = join(tmpdir(), 'opencode', 'npm', old, '123', 'node_modules', 'opencode-fleet-notify')
+  assert.equal(eligibleForRename({}, root, {}), true)
+  assert.equal(eligibleForRename({ autoRefresh: false }, root, {}), false)
+  assert.equal(eligibleForRename({}, root, { FLEET_NOTIFY_UPDATE_CHECK: '0' }), false)
+  assert.equal(eligibleForRename({}, root.replace('@latest', '@1.0.0'), {}), false)
+  assert.equal(eligibleForRename({}, tmpdir(), {}), false)
+})
+test('migration defers if the new package or tarball is unavailable and never follows registry overrides', async (t) => {
+  const name = 'opencode-litellm-fleet'
+  const tarball = 'https://registry.npmjs.org/' + name + '/-/' + name + '-0.11.0.tgz'
+  let url = 'https://other.test/pkg',
+    available = false
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.headers, undefined)
+    if (init.method === 'HEAD') {
+      assert.equal(target, tarball)
+      return new Response(null, { status: available ? 200 : 404 })
+    }
+    assert.equal(target, 'https://registry.npmjs.org/' + name + '/latest')
+    return Response.json({ name, version: '0.11.0', dist: { tarball: url } })
+  })
+  assert.equal(await replacementAvailable(), false)
+  url = tarball
+  assert.equal(await replacementAvailable(), false)
+  available = true
+  assert.equal(await replacementAvailable(), true)
 })

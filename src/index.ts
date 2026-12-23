@@ -33,7 +33,7 @@ const definition = Plugin.define({
       if (!caps["command.transform"]) return
       const registration = await ctx.command.transform((editor) => {
         editor.add({
-          name: "fleet-doctor", description: "Show opencode-fleet-notify version, host info, and per-feature status",
+          name: "fleet-doctor", description: "Show LiteLLM Fleet version, host info, and per-feature status",
           execute: async ({ sessionID: sid }) => {
             health.writeReport()
             try { await ctx.session.synthetic({ sessionID: sid, resume: false, text: health.report() }) }

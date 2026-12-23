@@ -10,7 +10,7 @@ function origin(value: unknown): string | undefined {
   } catch { return undefined }
 }
 
-type Discovery = { feed_url?: unknown; management?: unknown; config_access?: unknown }
+type Discovery = { feed_url?: unknown; management?: unknown; config_access?: unknown; fleet_package?: unknown }
 
 // Share only the startup discovery request. Each feature selects its own credentials.
 export function startupDiscovery() {

@@ -1,9 +1,29 @@
-# opencode-fleet-notify
+# opencode-litellm-fleet
 
 Fleet notifications, additive LiteLLM skill sync, automatic MCP gateway access,
 and native model metadata for OpenCode. **0.10.0** adds [optional Fleet Management](#optional-fleet-management-0100-opencode-2).
 A trusted Hub administrator can install packages on managed devices. Review
 the management options before enabling this feature.
+
+## Moving from opencode-fleet-notify
+
+Install only `opencode-litellm-fleet@latest` for a new setup. The old npm
+package at 0.11.0 is a working transition release. Its first successful
+OpenCode 2 management sync on a Hub advertising
+`"fleet_package": "opencode-litellm-fleet"` can replace the exact
+`opencode-fleet-notify@latest` entry in a single writable user file. It
+checks public npm availability first and backs up the original locally.
+Restart OpenCode to load the new name. Existing installs may first need
+a normal exit and restart to receive the transition release.
+
+Pinned versions, local paths, duplicate entries, disabled updates or management,
+and inventory-only settings are left alone. For these or unmanaged installations,
+switch the package name manually when ready. Keep your existing options and use
+a published version under the new name. Do not add both entries.
+The internal plugin ID, state directory, device identity, environment variables,
+discovery URL and commands remain compatible. Run `/fleet-doctor` to verify
+the active npm package. If resolution fails, switch just the package string
+back to `opencode-fleet-notify@0.11.0` to pin the transition build.
 
 Version **0.8.0** adds staleness detection,
 `/fleet-doctor`, per-feature status, and a small log file (see "Diagnostics and updates").
@@ -85,7 +105,7 @@ under `~/.local/state/opencode-fleet-notify` or
 
 - Verify the **loaded** plugin is 0.10.0 or later and the entry mode is v2.
   An `@latest` entry can still load an older cached build. On OpenCode 2,
-  run `opencode plugin update opencode-fleet-notify` in a terminal, then quit
+  run `opencode plugin update opencode-litellm-fleet` in a terminal, then quit
   and relaunch. Check for a version pin if the old version persists.
 - For a skipped check, verify user configuration includes the Fleet plugin
   and matching HTTPS provider (default ID `litellm`), the provider key is
@@ -207,23 +227,23 @@ offline-at-startup recovery, no re-sync on new sessions, new tools after restart
 
 ## Diagnostics and updates
 
-**Staying current without pinning.** OpenCode does not refresh `opencode-fleet-notify@latest`
+**Staying current without pinning.** OpenCode does not refresh `opencode-litellm-fleet@latest`
 once it is cached (1.x never; 2.x only from 2.4.0), and no config option changes that. Since 0.9.1
 the plugin refreshes itself: when it learns a newer release exists it removes its own stale
 `@latest` cache entry as OpenCode exits, and the next start installs the current version. Keep
-`"opencode-fleet-notify@latest"` in your config and just restart OpenCode after a release. It
+`"opencode-litellm-fleet@latest"` in your config and just restart OpenCode after a release. It
 never touches exact pins (`@x.y.z`), local-path installs or other plugins. Opt out with plugin
 option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`. Versions before 0.9.1 need one
 manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/opencode/packages/opencode-fleet-notify@*`
 (with OpenCode closed).
 
 - **Update notice.** Starting in 0.10.1, on every startup the plugin checks the public npm registry in the background
-  (`/opencode-fleet-notify/latest`, no credentials, 4 s timeout). If npm is unavailable, the
+  (`/opencode-litellm-fleet/latest`, no credentials, 4 s timeout). If npm is unavailable, the
   installed copy stays in place and the next startup retries. If a newer version exists it shows a toast (OpenCode 1.x server
   toast; 2.x terminal toast; otherwise the log, `/fleet-doctor`, and `sessionMessages`
   when enabled). When the cache refresh is active it says to restart OpenCode; otherwise it
   gives the manual fix: pin the exact version; `opencode plugin update
-  opencode-fleet-notify` on 2.x; delete `~/.cache/opencode/packages/opencode-fleet-notify@latest`
+  opencode-litellm-fleet` on 2.x; delete `~/.cache/opencode/packages/opencode-litellm-fleet@latest`
   on 1.x. Opt out with plugin option `updateCheck: false` or `FLEET_NOTIFY_UPDATE_CHECK=0`.
 - **`/fleet-doctor`.** Prints plugin version (and latest known), OpenCode version and
   entry mode where detectable, OS, node/bun runtime, missing host APIs, and a status per
@@ -248,7 +268,7 @@ manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/ope
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "opencode-fleet-notify@latest",
+    "package": "opencode-litellm-fleet@latest",
     "options": { "url": "https://gateway.example.com/api/fleet" }
   }]
 }
@@ -317,7 +337,7 @@ The package retains the official dual-generation export. V1 **1.18.29+** calls
 V1's singular `plugin` configuration and tuple options on those hosts:
 
 ```json
-{"plugin": [["opencode-fleet-notify@0.7.1", {"url":"https://gateway.example.com/api/fleet"}]]}
+{"plugin": [["opencode-litellm-fleet@0.11.0", {"url":"https://gateway.example.com/api/fleet"}]]}
 ```
 
 The retained legacy path also removes three-display auto-acknowledgment and adds

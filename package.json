@@ -1,6 +1,6 @@
 {
-  "name": "opencode-fleet-notify",
-  "version": "0.10.2",
+  "name": "opencode-litellm-fleet",
+  "version": "0.11.0",
   "description": "OpenCode fleet management, notifications, LiteLLM skills, MCP gateway access and model metadata",
   "type": "module",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sharifderhem/opencode-fleet-notify"
+    "url": "https://github.com/sharifderhem/opencode-litellm-fleet"
   },
   "dependencies": {
     "@opencode-ai/plugin": "^1.19.3",

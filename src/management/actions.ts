@@ -17,7 +17,7 @@ function plugin(data: Config, op: Operation, owned: unknown): Decision {
     !name ||
     name.length > 96 ||
     !packageName.test(name) ||
-    ['opencode-fleet-notify', 'node_modules', 'favicon.ico'].includes(name)
+    ['opencode-fleet-notify', 'opencode-litellm-fleet', 'node_modules', 'favicon.ico'].includes(name)
   )
     return 'unsupported'
   if (data.plugins !== undefined && data.plugin !== undefined) return 'conflict'

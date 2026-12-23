@@ -13,7 +13,8 @@ export { isNewer }
  * best-effort and must never throw into the host.
  */
 
-export const PACKAGE_NAME = 'opencode-fleet-notify'
+export const LEGACY_NAME = 'opencode-fleet-notify'
+export const FLEET_NAME = 'opencode-litellm-fleet'
 export const FEATURES = ['notifications', 'skills', 'mcp', 'modelMetadata', 'management'] as const
 export type Feature = typeof FEATURES[number]
 /** `ok`, `skipped:<reason>` or `failed:<error>`. */
@@ -35,15 +36,15 @@ export type Env = {
 
 export const LOG_CAP_BYTES = 128 * 1024
 
-function readVersion(): string {
+function readPackage() {
   // src/ and dist/ both sit one level below the package root.
   try {
     const parsed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-    if (typeof parsed.version === 'string') return parsed.version
+    if (typeof parsed.version === 'string') return { name: parsed.name === LEGACY_NAME ? LEGACY_NAME : FLEET_NAME, version: parsed.version as string }
   } catch { /* Fall through. */ }
-  return 'unknown'
+  return { name: FLEET_NAME, version: 'unknown' }
 }
-export const VERSION = readVersion()
+export const { name: PACKAGE_NAME, version: VERSION } = readPackage()
 
 function resolved(e: Env = {}) {
   const platform = e.platform ?? osPlatform()
@@ -57,7 +58,7 @@ function resolved(e: Env = {}) {
 export function stateDir(e?: Env): string {
   const { platform, env, home, path } = resolved(e)
   const base = env.XDG_STATE_HOME || (platform === 'win32' ? env.LOCALAPPDATA || path.join(home, 'AppData', 'Local') : path.join(home, '.local', 'state'))
-  return path.join(base, PACKAGE_NAME)
+  return path.join(base, LEGACY_NAME)
 }
 export const logFile = (e?: Env) => resolved(e).path.join(stateDir(e), 'fleet-notify.log')
 export const doctorFile = (e?: Env) => resolved(e).path.join(stateDir(e), 'fleet-doctor.txt')
@@ -107,12 +108,12 @@ export function updateAdvice(latest: string, current: string, e?: Env, refresh?:
   const { path, home } = resolved(e)
   if (refresh?.state === 'scheduled') {
     return [
-      `opencode-fleet-notify ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself,`,
+      `${PACKAGE_NAME} ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself,`,
       `so the plugin will clear its own stale cache when OpenCode closes. Just restart OpenCode to load ${latest}; no config change is needed.`,
     ].join('\n')
   }
   return [
-    `opencode-fleet-notify ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself.`,
+    `${PACKAGE_NAME} ${latest} is available (running ${current}). OpenCode does not refresh "@latest" plugins by itself.`,
     `Fix: pin the exact version in your OpenCode config, e.g. "${PACKAGE_NAME}@${latest}", then restart OpenCode.`,
     `OpenCode 2.x: run "opencode plugin update ${PACKAGE_NAME}".`,
     `OpenCode 1.x: delete ${path.join(home, '.cache', 'opencode', 'packages', `${PACKAGE_NAME}@latest`)} and restart.`,
@@ -164,7 +165,7 @@ export class Health {
   report(): string {
     const { platform } = resolved(this.e)
     const lines = [
-      `Fleet notify doctor`,
+      `LiteLLM Fleet doctor`,
       `plugin:   ${PACKAGE_NAME} ${VERSION}` + (this.latest ? ` (latest known on npm: ${this.latest}${isNewer(this.latest, VERSION) ? ' - UPDATE AVAILABLE' : ', up to date'})` : ' (latest known: not checked yet)'),
       `host:     OpenCode ${this.host.version ?? 'version unknown'}, plugin entry mode ${this.host.mode}`,
       `os:       ${platform} ${osRelease()}`,
