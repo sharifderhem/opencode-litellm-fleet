@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, lstat, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, posix, win32 } from 'node:path'
+import { constants } from 'node:fs'
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   applyEdits,
@@ -44,20 +45,103 @@ export function parseConfig(text: string): Config {
   return getNodeValue(root)
 }
 
+const filenames = ['opencode.json', 'opencode.jsonc']
+
+export async function loadFile(path: string) {
+  const stat = await lstat(path).catch((e) => {
+    if (e.code !== 'ENOENT') throw e
+  })
+  if (!stat) return
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) throw Error('Unsafe config')
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(path))
+  return { path, text, data: parseConfig(text) }
+}
+
 export async function loadConfig(dir: string) {
-  const found = []
-  for (const name of ['opencode.json', 'opencode.jsonc']) {
-    const path = join(dir, name)
-    const stat = await lstat(path).catch((e) => {
-      if (e.code !== 'ENOENT') throw e
-    })
-    if (!stat) continue
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) throw Error('Unsafe config')
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(path))
-    found.push({ path, text, data: parseConfig(text) })
-  }
+  const found = (await Promise.all(filenames.map((name) => loadFile(join(dir, name))))).filter(Boolean)
   if (found.length > 1) throw Error('Multiple configuration files')
   return found[0]
+}
+
+type Source = 'standard' | 'home' | 'custom'
+type Document = { path: string; text: string; data: Config }
+type Location = { directory: string; project?: { directory: string; canonical?: string } }
+
+function within(root: string, path: string) {
+  const rel = relative(root, path)
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
+}
+
+// Mirror the user-level sources loaded by OpenCode 2. Never spawn a nested CLI or
+// search the repository/cache for matching filenames. An override must be absolute.
+export function userPaths(location: Location, home = homedir(), env = process.env) {
+  const paths = new Map<string, Source>()
+  const add = (path: string, source: Source) => {
+    if (!isAbsolute(path)) throw Error('Relative config override')
+    const file = resolve(path)
+    if (source === 'custom') {
+      const roots = [location.directory, location.project?.directory, location.project?.canonical]
+      if (
+        roots.some(
+          (root) =>
+            root &&
+            isAbsolute(root) &&
+            dirname(root) !== root &&
+            relative(root, home) !== '' &&
+            within(root, file),
+        )
+      )
+        throw Error('Project config override')
+      if (file.split(sep).some((part) => ['node_modules', '.cache'].includes(part.toLowerCase())))
+        throw Error('Package config override')
+    }
+    paths.set(file, source)
+  }
+  const custom = env.OPENCODE_CONFIG_DIR
+  for (const name of filenames)
+    add(join(custom || globalDirectory(process.platform, home, env), name), custom ? 'custom' : 'standard')
+  if (env.OPENCODE_CONFIG) add(env.OPENCODE_CONFIG, 'custom')
+  if (within(home, location.directory) && !/^(true|1)$/i.test(env.OPENCODE_DISABLE_PROJECT_CONFIG ?? '')) {
+    for (const name of filenames) add(join(home, '.opencode', name), 'home')
+  }
+  return paths
+}
+
+export type ConfigAccess = Source | 'multiple' | 'inline' | 'readonly'
+
+export async function resolveUserConfig(location: Location, origin: string, selected: string) {
+  const sources = userPaths(location)
+  const docs: Document[] = []
+  for (const path of sources.keys()) {
+    const file = await loadFile(path)
+    if (!file) continue
+    if (relative(await realpath(path), path) !== '') throw Error('Unsafe config')
+    docs.push(file)
+  }
+  const inline = process.env.OPENCODE_CONFIG_CONTENT
+  const layers = docs.map((d) => d.data)
+  if (inline) layers.push(parseConfig(inline))
+  if (!layers.length) return
+
+  // Establish trust only from user-controlled documents. Never infer a trusted
+  // origin from the merged runtime, where a repository can replace the provider.
+  if (!trustedLayers(layers, origin, selected)) return
+
+  const file = docs[0]
+  let mode: ConfigAccess
+  if (inline) mode = 'inline'
+  else if (docs.length !== 1) mode = 'multiple'
+  else {
+    mode = sources.get(file.path)!
+    try {
+      await access(file.path, constants.W_OK)
+      await access(dirname(file.path), constants.W_OK)
+    } catch {
+      mode = 'readonly'
+    }
+  }
+  const writable = mode === 'standard' || mode === 'home' || mode === 'custom'
+  return { mode, file: writable ? file : undefined, snapshot: layers.length === 1 ? layers[0] : {} }
 }
 
 export async function atomic(path: string, text: string, expected?: string) {
@@ -92,29 +176,40 @@ export async function atomic(path: string, text: string, expected?: string) {
 }
 
 export function trusted(config: Config, origin: string, selected = 'litellm') {
-  // A repository's provider override must never grant access to global settings.
-  const providers = config.provider ?? config.providers
-  if (!providers || typeof providers !== 'object') return false
-  const entries = config.plugin ?? config.plugins
-  if (!Array.isArray(entries)) return false
-  const matching = entries.filter((entry) => {
-    const spec = Array.isArray(entry) ? entry[0] : (entry?.package ?? entry)
-    return typeof spec === 'string' && /(?:^|[/\\])opencode-fleet-notify(?:@[^/]+)?$/.test(spec)
-  })
-  if (matching.length !== 1 || (config.plugins && config.plugin) || (config.provider && config.providers))
-    return false
-  const [fleet] = matching
-  const options = Array.isArray(fleet) ? fleet[1] : fleet.options
-  if (options?.management === false || (options?.provider ?? 'litellm') !== selected) return false
-  return Object.entries(providers).some(([id, provider]) => {
-    if (id !== selected) return false
-    const base = provider?.options?.baseURL ?? provider?.settings?.baseURL ?? provider?.baseURL
+  return trustedLayers([config], origin, selected)
+}
+
+function trustedLayers(layers: Config[], origin: string, selected: string) {
+  let providerFound = false
+  let pluginFound = false
+  for (const config of layers) {
+    if ((config.plugins && config.plugin) || (config.provider && config.providers)) return false
+    const entries = config.plugin ?? config.plugins ?? []
+    if (!Array.isArray(entries)) return false
+    const matching = entries.filter((entry) => {
+      const spec = Array.isArray(entry) ? entry[0] : (entry?.package ?? entry)
+      return typeof spec === 'string' && /(?:^|[/\\])opencode-fleet-notify(?:@[^/]+)?$/.test(spec)
+    })
+    if (matching.length > 1) return false
+    if (matching.length) {
+      const [fleet] = matching
+      const options = Array.isArray(fleet) ? fleet[1] : fleet.options
+      if (options?.management === false || (options?.provider ?? 'litellm') !== selected) return false
+      pluginFound = true
+    }
+    const providers = config.provider ?? config.providers
+    if (!providers || typeof providers !== 'object' || !Object.hasOwn(providers, selected)) continue
+    const provider = (providers as Record<string, Config>)[selected]
+    const base =
+      (provider?.options as Config)?.baseURL ?? (provider?.settings as Config)?.baseURL ?? provider?.baseURL
     try {
-      return typeof base === 'string' && new URL(base).origin === origin
+      if (typeof base !== 'string' || new URL(base).origin !== origin) return false
     } catch {
       return false
     }
-  })
+    providerFound = true
+  }
+  return providerFound && pluginFound
 }
 
 // Remove only the selected entry and one separator. Preserve neighboring JSONC

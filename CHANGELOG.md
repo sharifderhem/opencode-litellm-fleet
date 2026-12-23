@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2
+
+- Detect home and explicit OpenCode user configuration paths on startup.
+- Support inventory-only check-in for verified layered, inline and read-only
+  configurations on compatible Hubs. Keep undo and ownership per file.
+
 ## 0.10.1
 
 - Check npm in the background at every startup. A fresh newer result schedules

@@ -12,6 +12,8 @@ export type Work = { id: string; operation: Operation; recurring: boolean }
 export type Config = Record<string, unknown>
 export type State = {
   device: string
+  target?: string
+  profiles?: Record<string, Pick<State, 'owned' | 'backup'>>
   owned: Record<string, unknown>
   completed: Record<string, Result>
   backup?: { before: string; after: string; owned: Record<string, unknown> }

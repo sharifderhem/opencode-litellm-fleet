@@ -33,7 +33,7 @@ At startup the selected HTTPS provider (default `litellm`) can advertise
 default on the Hub. Set plugin option `management: false` to disable locally.
 There is no management timer. The existing npm update check is independent.
 
-When enabled, the client verifies the provider against the global config,
+When enabled, the client verifies the provider against user settings,
 then uses its key for same-origin check-in and reporting. It sends a random
 device ID, platform, versions, selected model, update and permission settings,
 and lists of plugins, providers, MCPs, skills and agents. Runtime information
@@ -54,9 +54,18 @@ device for later restoration. Removing it drops the entry and leaves OpenCode's
 cache alone. Remote MCP changes preserve local command servers and never move
 existing headers or OAuth settings to a new URL.
 
-The client requires a matching provider and Fleet entry in the global config.
-It edits one global opencode.json or opencode.jsonc file. Ambiguous files,
-symlinks and custom config overrides are skipped. Edits keep JSONC comments.
+Fleet checks for a matching HTTPS provider and Fleet entry in user settings.
+It checks `opencode.json` and `opencode.jsonc` under the XDG OpenCode directory
+(default `~/.config/opencode`) or its `OPENCODE_CONFIG_DIR` replacement, plus
+an explicit `OPENCODE_CONFIG` file. For projects under home, it also checks
+`~/.opencode` when project configuration is enabled. Use absolute overrides
+outside the project and package caches. Unsafe links are rejected.
+
+One verified writable file allows edits. On Hubs advertising `config_access`,
+multiple files, inline settings (`OPENCODE_CONFIG_CONTENT`) and read-only
+files allow inventory only. Fleet reports the access category without paths.
+Project files alone cannot authorize management. Edits keep JSONC comments.
+Ownership and undo are tracked separately for each config path.
 Existing values are preserved unless a managed value still matches the last
 Fleet edit or an administrator explicitly selects force. Restart to load edits.
 
@@ -78,10 +87,10 @@ under `~/.local/state/opencode-fleet-notify` or
   An `@latest` entry can still load an older cached build. On OpenCode 2,
   run `opencode plugin update opencode-fleet-notify` in a terminal, then quit
   and relaunch. Check for a version pin if the old version persists.
-- For a skipped check, verify the global config contains the Fleet plugin
+- For a skipped check, verify user configuration includes the Fleet plugin
   and matching HTTPS provider (default ID `litellm`), the provider key is
   available, and the intended Hub advertises management. Respect local
-  opt-outs. Custom config environment overrides skip management.
+  opt-outs. Check any custom paths are absolute and outside the project.
 - If management reports success, refresh Fleet on the same Hub and verify
   the account owning the provider key. The short device ID in newer reports
   corresponds to the device suffix in the app.

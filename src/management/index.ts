@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { health, stateDir } from '../health.js'
 import { plan } from './actions.js'
 import { client, ManagementError } from './client.js'
-import { atomic, globalDirectory, loadConfig, parseConfig, trusted } from './config.js'
+import { atomic, parseConfig, resolveUserConfig } from './config.js'
 import { inventory, runtimeInventory } from './inventory.js'
 import type { State } from './types.js'
 
@@ -26,6 +26,7 @@ async function manage(
   key: string,
   ctx: import('@opencode/plugin').Plugin.Context,
   signal: AbortSignal,
+  supportsAccess: boolean,
 ) {
   const root = join(stateDir(), 'management')
   if (!isAbsolute(root)) return health.set('management', 'skipped:invalid state directory')
@@ -46,25 +47,60 @@ async function manage(
     await mkdir(lock)
   }
   try {
-    if (process.env.OPENCODE_CONFIG_DIR || process.env.OPENCODE_CONFIG || process.env.OPENCODE_CONFIG_CONTENT)
-      return health.set('management', 'skipped:custom OpenCode config environment')
-    const config = await loadConfig(globalDirectory()).catch((error) => {
-      const known = ['Invalid JSONC', 'Ambiguous JSONC', 'Unsafe config', 'Multiple configuration files']
-      throw new ManagementError(known.includes(error?.message) ? error.message : 'cannot read global config')
+    const resolveSource = () =>
+      resolveUserConfig(ctx.location, origin, String(ctx.options?.provider ?? 'litellm'))
+    const source = await resolveSource().catch((error) => {
+      const known = [
+        'Invalid JSONC',
+        'Ambiguous JSONC',
+        'Unsafe config',
+        'Relative config override',
+        'Project config override',
+        'Package config override',
+      ]
+      throw new ManagementError(known.includes(error?.message) ? error.message : 'cannot read user config')
     })
-    if (!config) return health.set('management', 'skipped:missing global opencode.json or opencode.jsonc')
-    if (!trusted(config.data, origin, String(ctx.options?.provider ?? 'litellm')))
-      return health.set('management', 'skipped:global provider not verified', 'check Fleet and provider in global config')
+    if (!source)
+      return health.set(
+        'management',
+        'skipped:user provider not verified',
+        'check Fleet and the HTTPS provider in user settings',
+      )
+    const config = source.file
+    if (!config && !supportsAccess)
+      return health.set('management', 'skipped:Hub lacks inventory-only support')
     const api = client(origin, key, signal)
     let state = await loadState(path)
-    let text = config.text
+    let text = config?.text
+    if (config) {
+      // One device per credential, but never transfer ownership or undo data to a different file.
+      const target = createHash('sha256').update(config.path).digest('hex')
+      if (state.target !== target) {
+        if (state.target || source.mode !== 'standard') {
+          // Preserve disabled component settings for a later return to this file.
+          const profiles = (state.profiles ??= {})
+          if (state.target && /^[a-f0-9]{64}$/.test(state.target))
+            profiles[state.target] = { owned: state.owned, backup: state.backup }
+          const saved = profiles[target]
+          state.owned = saved?.owned ?? {}
+          state.backup = saved?.backup
+          delete profiles[target]
+        }
+        state.target = target
+        await save(state)
+      }
+    }
     const runtime = await runtimeInventory(ctx)
     const payload = async () => ({
       device_id: state.device,
       inventory: {
-        ...(await inventory(parseConfig(text), ctx.location.directory)),
+        ...(await inventory(
+          text === undefined ? source.snapshot : parseConfig(text),
+          ctx.location.directory,
+        )),
+        ...(supportsAccess ? { config_access: source.mode } : {}),
         ...runtime,
-        disabled_plugins: Object.entries(state.owned)
+        disabled_plugins: Object.entries(config ? state.owned : {})
           .filter(
             ([key, entry]) =>
               key.startsWith('plugin:') && typeof entry === 'object' && entry && 'disabled' in entry,
@@ -74,6 +110,9 @@ async function manage(
       },
     })
     const actions = await api.sync(await payload())
+    const device = 'device ' + state.device.slice(0, 8)
+    if (!config || text === undefined)
+      return health.set('management', 'ok', device + ', inventory only: ' + source.mode)
     const results = []
     let writeFailed = false
     for (const action of actions) {
@@ -91,6 +130,9 @@ async function manage(
         const next = structuredClone(state)
         const change = plan(text, operation, next)
         if (change.text !== text) {
+          const current = await resolveSource()
+          if (current?.file?.path !== config.path || current.file.text !== text)
+            throw Error('Configuration source changed')
           // Preserve the backup before replacing the file. A failed comparison leaves the original intact.
           await atomic(path + '.backup', text)
           await atomic(config.path, change.text, text)
@@ -108,7 +150,10 @@ async function manage(
       }
     }
     if (results.length) {
-      if (writeFailed) text = (await loadConfig(globalDirectory()).catch(() => undefined))?.text ?? text
+      if (writeFailed) {
+        const current = await resolveSource().catch(() => undefined)
+        if (current?.file?.path === config.path) text = current.file.text
+      }
       await api.report({ ...(await payload()), results })
       if (Object.keys(state.completed).length) {
         state.completed = {}
@@ -118,7 +163,7 @@ async function manage(
     health.set(
       'management',
       writeFailed ? 'failed:configuration write stopped' : 'ok',
-      'device ' + state.device.slice(0, 8) + ', ' + results.length + ' operations checked',
+      device + ', ' + source.mode + ' config, ' + results.length + ' operations checked',
     )
   } finally {
     await rmdir(lock)
@@ -127,15 +172,17 @@ async function manage(
 
 export async function startManagement(
   ctx: import('@opencode/plugin').Plugin.Context,
-  discover: (origin: string) => Promise<{ management?: unknown }>,
+  discover: (origin: string) => Promise<{ management?: unknown; config_access?: unknown }>,
   signal: AbortSignal,
 ) {
   if (ctx.options?.management === false) return health.set('management', 'skipped:disabled locally')
   // OpenCode can invoke setup before its provider registry is populated.
   const lookup = async () =>
-    (await ctx.provider.list().catch(() => {
-      throw new ManagementError('provider lookup failed')
-    })).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
+    (
+      await ctx.provider.list().catch(() => {
+        throw new ManagementError('provider lookup failed')
+      })
+    ).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
   let provider = await lookup()
   for (const ms of [250, 750, 2000, 4000]) {
     if (provider?.settings?.baseURL) break
@@ -164,10 +211,13 @@ export async function startManagement(
   }
   if (typeof key !== 'string' || !key.trim() || key.includes('{'))
     return health.set('management', 'skipped:no provider key')
-  await manage(origin, key, ctx, signal)
+  await manage(origin, key, ctx, signal, discovery.config_access === true)
 }
 
 export function managementFailure(error: unknown) {
   // Provider exceptions and network responses may contain secrets. Never include their text.
-  health.set('management', error instanceof ManagementError ? `failed:${error.message}` : 'failed:startup sync failed')
+  health.set(
+    'management',
+    error instanceof ManagementError ? `failed:${error.message}` : 'failed:startup sync failed',
+  )
 }

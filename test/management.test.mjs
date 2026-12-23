@@ -1,13 +1,20 @@
 import './setup.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, writeFile, link, symlink, readdir, stat } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, unlink, link, symlink, readdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { client } from '../src/management/client.js'
 import { plan } from '../src/management/actions.js'
-import { atomic, globalDirectory, loadConfig, parseConfig, trusted } from '../src/management/config.js'
+import {
+  atomic,
+  globalDirectory,
+  loadConfig,
+  parseConfig,
+  trusted,
+  userPaths,
+} from '../src/management/config.js'
 import { startManagement, managementFailure } from '../src/management/index.js'
 import { sanitized } from '../src/management/inventory.js'
 import { resolveConfig, startupDiscovery } from '../src/config.js'
@@ -302,9 +309,132 @@ test('management reports safe failure stages without keys, raw errors or respons
   await api.sync({}).catch(managementFailure)
   assert.match(health.report(), /failed:sync HTTP 401/)
   assert.equal(health.report().includes(secret), false)
-  const ctx = { provider: { list: async () => ({ data: [{ id: 'litellm', settings: { baseURL: 'https://hub.test' } }] }) } }
-  await startManagement(ctx, async () => { throw Error(secret) }, signal).catch(managementFailure)
+  const ctx = {
+    provider: {
+      list: async () => ({ data: [{ id: 'litellm', settings: { baseURL: 'https://hub.test' } }] }),
+    },
+  }
+  await startManagement(
+    ctx,
+    async () => {
+      throw Error(secret)
+    },
+    signal,
+  ).catch(managementFailure)
   assert.match(health.report(), /failed:Hub discovery failed/)
   managementFailure(new Error(secret))
   assert.equal(health.report().includes(secret), false)
+})
+
+test('home config follows project boundaries and explicit overrides stay outside project and cache', () => {
+  const home = join(tmpdir(), 'profile')
+  const location = { directory: join(home, 'repo', 'src'), project: { directory: join(home, 'repo') } }
+  const file = join(home, '.opencode', 'opencode.json')
+  assert.ok(userPaths(location, home, {}).has(file))
+  assert.ok(!userPaths(location, home, { OPENCODE_DISABLE_PROJECT_CONFIG: 'true' }).has(file))
+  assert.ok(!userPaths({ directory: home + '-other' }, home, {}).has(file))
+  for (const path of [
+    'relative.json',
+    join(home, 'repo', 'opencode.json'),
+    join(home, '.cache', 'opencode.json'),
+    join(home, 'node_modules', 'opencode.json'),
+  ])
+    assert.throws(() => userPaths(location, home, { OPENCODE_CONFIG: path }), /override/)
+})
+
+test('startup checks in only verified user profiles and scopes undo to one file', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'fleet-layout-'))
+  const keys = [
+    'HOME',
+    'USERPROFILE',
+    'XDG_CONFIG_HOME',
+    'XDG_STATE_HOME',
+    'OPENCODE_CONFIG',
+    'OPENCODE_CONFIG_DIR',
+    'OPENCODE_CONFIG_CONTENT',
+    'OPENCODE_DISABLE_PROJECT_CONFIG',
+  ]
+  for (const key of keys) {
+    const old = process.env[key]
+    delete process.env[key]
+    t.after(() => {
+      if (old === undefined) delete process.env[key]
+      else process.env[key] = old
+    })
+  }
+  process.env.HOME = process.env.USERPROFILE = home
+  process.env.XDG_CONFIG_HOME = join(home, 'config')
+  process.env.XDG_STATE_HOME = join(home, 'state')
+  const project = join(home, 'repo')
+  for (const dir of [project, globalDirectory(), join(home, '.opencode')])
+    await mkdir(dir, { recursive: true })
+  const file = join(home, '.opencode', 'opencode.json')
+  const standard = join(globalDirectory(), 'opencode.jsonc')
+  const custom = join(home, 'custom.json')
+  const settings = original.replace('"hub":', '"litellm":')
+  const ctx = {
+    location: { directory: project },
+    provider: {
+      list: async () => ({
+        data: [{ id: 'litellm', settings: { baseURL: 'https://hub.test/api', apiKey: 'fixture-key' } }],
+      }),
+    },
+  }
+  const run = (access = true) =>
+    startManagement(
+      ctx,
+      async () => ({ management: 'v1', config_access: access }),
+      new AbortController().signal,
+    )
+  const requests = []
+  let operation = op('autoupdate', false)
+  let race = false
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.doesNotMatch(init.body, /fixture-key|secret|fleet-layout-/)
+    requests.push(JSON.parse(init.body))
+    if (url.endsWith('/sync')) {
+      if (race) await writeFile(standard, settings)
+      return Response.json({ actions: [{ id: randomUUID(), operation, recurring: false }] })
+    }
+    return new Response(null, { status: 204 })
+  })
+  await writeFile(join(project, 'opencode.json'), settings)
+  await run()
+  assert.equal(requests.length, 0)
+  await writeFile(file, settings)
+  process.env.OPENCODE_CONFIG_CONTENT = settings.replace('hub.test', 'other.test')
+  await run()
+  assert.equal(requests.length, 0)
+  process.env.OPENCODE_CONFIG_CONTENT = '{}'
+  await run(false)
+  assert.equal(requests.length, 0)
+  await run()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].inventory.config_access, 'inline')
+  delete process.env.OPENCODE_CONFIG_CONTENT
+  race = true
+  await run()
+  assert.equal(requests.at(-1).results[0].status, 'failed')
+  race = false
+  await run()
+  assert.equal(requests.at(-1).inventory.config_access, 'multiple')
+  assert.equal(await readFile(file, 'utf8'), settings)
+  await unlink(standard)
+  await run()
+  assert.equal(requests.at(-1).inventory.config_access, 'home')
+  const edited = await readFile(file, 'utf8')
+  assert.equal(parseConfig(edited).autoupdate, false)
+  operation = op('rollback')
+  process.env.OPENCODE_DISABLE_PROJECT_CONFIG = 'true'
+  process.env.OPENCODE_CONFIG = custom
+  await writeFile(custom, edited)
+  await run()
+  assert.equal(requests.at(-1).inventory.config_access, 'custom')
+  assert.equal(requests.at(-1).results[0].status, 'conflict')
+  assert.equal(await readFile(custom, 'utf8'), edited)
+  delete process.env.OPENCODE_CONFIG
+  delete process.env.OPENCODE_DISABLE_PROJECT_CONFIG
+  await run()
+  assert.equal(await readFile(file, 'utf8'), settings)
+  assert.equal(new Set(requests.map((r) => r.device_id)).size, 1)
 })
