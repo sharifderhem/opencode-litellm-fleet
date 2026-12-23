@@ -1,402 +1,146 @@
-# opencode-litellm-fleet
+# OpenCode LiteLLM Fleet
 
-Fleet notifications, additive LiteLLM skill sync, automatic MCP gateway access,
-and native model metadata for OpenCode. **0.10.0** adds [optional Fleet Management](#optional-fleet-management-0100-opencode-2).
-A trusted Hub administrator can install packages on managed devices. Review
-the management options before enabling this feature.
+Give your team shared skills, MCP tools and model information in OpenCode using the LiteLLM provider each developer already has. With a compatible AI Hub, administrators can also see which devices have checked in and roll out plugins and settings to selected developers.
+
+**[Install](#install) · [Manage devices](#manage-devices-with-ai-hub) · [Migrate](#moving-from-opencode-fleet-notify) · [Troubleshoot](#troubleshooting)**
+
+## What the plugin does
+
+| Feature | What developers get | What the server needs |
+| --- | --- | --- |
+| Skills | Shared skills in OpenCode's skills directory, alongside personal skills | LiteLLM skill catalog at `/claude-code/plugins` |
+| MCP tools | One connection named `fleet-litellm` with the tools allowed by the developer's key | LiteLLM's aggregate `/mcp` endpoint |
+| Model information | Context limits and prices in OpenCode for existing models | Available fields from `/model/info` |
+| Fleet Management | Device inventory, targeted plugin installs, remote MCP entries and settings changes | OpenCode 2 and a compatible AI Hub with management enabled |
+
+The first three features work independently with LiteLLM. A plain LiteLLM proxy does not provide the Fleet Management API. For example, a team can enable shared tools today and add device management later.
+
+## Install
+
+Configure your LiteLLM provider in OpenCode first. The plugin uses its existing base URL and key. Keep the key in your provider's credential store.
+
+For **OpenCode 2**, add this entry to the `plugins` array in your user configuration, typically `~/.config/opencode/opencode.json` or `opencode.jsonc`. Keep your other entries.
+
+```json
+{
+  "plugins": [
+    {
+      "package": "opencode-litellm-fleet@latest",
+      "options": { "provider": "litellm" }
+    }
+  ]
+}
+```
+
+If your provider ID is `company-gateway`, use that name in `options.provider`. A base URL of `https://gateway.example.com/api/v1` resolves to `https://gateway.example.com/api/mcp` for MCP. The plugin preserves the proxy prefix.
+
+Fully close and reopen OpenCode. For desktop, web or a long-running `opencode serve` instance, restart the process that hosts the plugin. In OpenCode, run `/fleet-doctor` to check the loaded package, version and status of each feature. Run `opencode mcp list` in a terminal to check the gateway connection.
+
+<details>
+<summary>OpenCode 1.18.29+ compatibility</summary>
+
+Use the singular `plugin` array and tuple options. OpenCode 1 supports the LiteLLM features. Device management and automatic package migration require OpenCode 2.
+
+```json
+{
+  "plugin": [["opencode-litellm-fleet@latest", { "provider": "litellm" }]]
+}
+```
+
+</details>
+
+## Manage devices with AI Hub
+
+Fleet Management is off by default on the Hub. Enable it only for a trusted administrator. **An administrator can install npm packages that run with the developer's local permissions.** To keep the LiteLLM features and opt out of management, set `"management": false` in the plugin options.
+
+### Roll out a change
+
+1. Enable Fleet Management on the Hub. At startup, the plugin looks for `"management": "v1"` at the HTTPS provider origin's `/.well-known/fleet-notify` endpoint. It checks the provider against user settings and authenticates with the existing provider key.
+2. Open Fleet Management in AI Hub. Search for a developer and check the device's last check-in, plugin version and configuration access. Select one device for a trial or choose a group.
+3. Choose an action, such as installing an npm plugin at an exact version, adding an HTTPS MCP server, or setting the default model, small model, default agent or OpenCode auto-update preference. Review the targets and changes before submitting.
+4. On the next OpenCode startup, the device checks for work, applies supported changes and reports the result. A saved plugin entry takes effect when OpenCode next loads the configuration. Check runtime inventory to confirm the package loaded.
+
+Management checks run at startup. Opening another session in an existing server does not trigger a check. Actions are restricted to supported settings. Arbitrary shell commands, Git packages, local package paths and floating versions are excluded from managed installations.
+
+### How settings are protected
+
+- **Additive changes** preserve existing values. A managed update can replace a value still matching Fleet's previous edit. An explicit force action can replace a developer's setting.
+- **Disable** saves a plugin's entry locally for later restoration. **Remove** drops the entry and leaves the package cache intact. Fleet protects its own package and the automatic MCP connection.
+- **Undo** restores the previous configuration only when the file still matches the Fleet edit. The plugin preserves JSONC comments, checks for concurrent changes and tracks ownership separately for each file.
+- **Inventory only** means the device can report its status but cannot receive edits. Compatible Hubs use this mode for multiple user files, inline configuration or a read-only file. Pending work waits for writable access.
+
+Fleet checks the XDG OpenCode directory, its `OPENCODE_CONFIG_DIR` replacement, and an explicit `OPENCODE_CONFIG` file. For projects under the home directory, it also checks `~/.opencode` when project configuration is enabled. Use absolute overrides outside project and package directories. Inline settings from `OPENCODE_CONFIG_CONTENT` cannot be edited. A project file alone cannot authorize management.
+
+### What the Hub sees
+
+Check-in includes a random device ID, platform, versions, selected model and settings, and filtered lists of plugins, providers, MCP servers, skill folders and agents. Available runtime details depend on OpenCode. The project snapshot covers the current directory. Administrators can see component identifiers.
+
+The inventory excludes raw config files, credentials, local paths, logs, code and conversations. The provider key authenticates requests to the verified Hub origin. Local backups under the plugin's `management/` state directory may contain credentials. Keep them private.
 
 ## Moving from opencode-fleet-notify
 
-Install only `opencode-litellm-fleet@latest` for a new setup. The old npm
-package at 0.11.0 is a working transition release. Its first successful
-OpenCode 2 management sync on a Hub advertising
-`"fleet_package": "opencode-litellm-fleet"` can replace the exact
-`opencode-fleet-notify@latest` entry in a single writable user file. It
-checks public npm availability first and backs up the original locally.
-Restart OpenCode to load the new name. Existing installs may first need
-a normal exit and restart to receive the transition release.
+Already using `opencode-fleet-notify@latest`? **Keep one Fleet entry.** Eligible managed OpenCode 2 installations switch automatically.
 
-Pinned versions, local paths, duplicate entries, disabled updates or management,
-and inventory-only settings are left alone. For these or unmanaged installations,
-switch the package name manually when ready. Keep your existing options and use
-a published version under the new name. Do not add both entries.
-The internal plugin ID, state directory, device identity, environment variables,
-discovery URL and commands remain compatible. Run `/fleet-doctor` to verify
-the active npm package. If resolution fails, switch just the package string
-back to `opencode-fleet-notify@0.11.0` to pin the transition build.
+1. The old package receives its 0.11.0 transition release through the existing update mechanism. A clean exit and restart may be needed to load it.
+2. After a successful check-in, the transition release checks that the Hub advertises `"fleet_package": "opencode-litellm-fleet"` and the new release is available from npm. It backs up the file and changes only the package string.
+3. Restart OpenCode to load `opencode-litellm-fleet@latest`. Verify the name with `/fleet-doctor`. Your plugin options, device identity and local state stay in place.
 
-Version **0.8.0** adds staleness detection,
-`/fleet-doctor`, per-feature status, and a small log file (see "Diagnostics and updates").
-Version **0.7.1** hides Git helper console windows on Windows; version **0.7.0** added
-MCP support on V1 and V2.
+Pinned versions, local paths, duplicate entries, update opt-outs, unmanaged devices and inventory-only configurations are left alone. For a manual migration, replace the old package string in the existing entry with `opencode-litellm-fleet@latest` or a published exact version. Retain the options. To revert, pin `opencode-fleet-notify@0.11.0`.
 
-Version **0.5.1** adds OpenCode 2.1.1 server and
-terminal support with explicit acknowledgments. Version 0.5.1 fixes the published
-TUI loading failure by deferring the legacy entry and installing its Solid runtime
-dependency. The agreed scope is terminal support; immediate desktop/web delivery
-remains explicitly unresolved.
+## Options and updates
 
-Version **0.6.1** fixes desktop server loading by shipping compiled JavaScript.
-The desktop's Node runtime does not resolve `.js` imports to TypeScript source
-files as the terminal's Bun runtime does. Tests now exercise the installed
-desktop's embedded server as well as both CLI generations.
+Put these fields inside the plugin's `options` object.
 
-Put shared provider/model and plugin configuration in
-`~/.config/opencode/opencode.json(c)` so it applies inside Git projects too.
-A `~/opencode.json` file is an ancestor project configuration and V1 stops
-searching for that file at the project's worktree boundary.
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `provider` | `litellm` | Select a provider by ID |
+| `skills` | `true` | Sync shared skills |
+| `mcp` | `true` | Connect to the LiteLLM MCP gateway |
+| `modelMetadata` | `true` | Enrich existing model prices and limits |
+| `management` | Allowed when advertised | Set to `false` to disable device check-in and edits |
+| `updateCheck` | `true` | Check public npm for plugin updates at startup |
+| `autoRefresh` | `true` | Refresh eligible `@latest` installs on clean exit |
 
-## Optional Fleet Management (0.10.0, OpenCode 2)
+The plugin checks npm in the background. When it finds a newer release, it schedules removal of its own stale `@latest` cache entry on exit. OpenCode downloads the update at the next launch. Pins and local checkouts stay in place. Environment opt-outs are `FLEET_NOTIFY_UPDATE_CHECK=0` and `FLEET_NOTIFY_AUTO_REFRESH=0`.
 
-At startup the selected HTTPS provider (default `litellm`) can advertise
-`management: "v1"` in its existing discovery document. Management is off by
-default on the Hub. Set plugin option `management: false` to disable locally.
-There is no management timer. The existing npm update check is independent.
+### How LiteLLM sync works
 
-When enabled, the client verifies the provider against user settings,
-then uses its key for same-origin check-in and reporting. It sends a random
-device ID, platform, versions, selected model, update and permission settings,
-and lists of plugins, providers, MCPs, skills and agents. Runtime information
-depends on host support. The latest project snapshot covers only the current
-directory. The client omits raw configuration, credentials, paths and logs.
-Treat component identifiers as visible to administrators.
+Shared skills, tools and metadata load at startup. Failed connections retry with backoff. Restart the host to pick up catalog changes or a rotated key after a successful sync.
 
-Administrators can assign npm plugins by name and exact version, remote HTTPS
-MCP servers, the default agent, default and small models, and OpenCode updates.
-Only enable management for a trusted Hub. Its admins can choose packages that
-run as the local user. No shell commands, local package paths, Git URLs or
-floating versions are accepted. Fleet's own updates remain separate.
+- **Skills** live in `$XDG_CONFIG_HOME/opencode/skills` or `~/.config/opencode/skills`. The plugin imports `SKILL.md` directories and their supporting files from public HTTPS Git repositories or direct ZIP downloads. Git sources require Git on the host. External downloads receive no LiteLLM key. Personal skills and locally modified files are preserved. Removing a catalog item leaves local files in place. Publishers should change the catalog version or digest when content changes.
+- **MCP** uses an in-memory connection with the developer's LiteLLM key. The gateway controls tool access. A developer-owned `fleet-litellm` entry is preserved. The plugin does not copy upstream credentials into the saved configuration.
+- **Model information** enriches existing models in memory. Missing data leaves existing values in place. Costs are converted to dollars per million tokens. OpenCode calculates session costs locally, so these figures may differ from gateway billing.
 
-An install saves a configuration entry. On the next startup OpenCode resolves
-the package from its registry and loads it. Check the runtime inventory for the
-actual version and status. Disabling a plugin saves its entry privately on the
-device for later restoration. Removing it drops the entry and leaves OpenCode's
-cache alone. Remote MCP changes preserve local command servers and never move
-existing headers or OAuth settings to a new URL.
+### Optional notifications
 
-Fleet checks for a matching HTTPS provider and Fleet entry in user settings.
-It checks `opencode.json` and `opencode.jsonc` under the XDG OpenCode directory
-(default `~/.config/opencode`) or its `OPENCODE_CONFIG_DIR` replacement, plus
-an explicit `OPENCODE_CONFIG` file. For projects under home, it also checks
-`~/.opencode` when project configuration is enabled. Use absolute overrides
-outside the project and package caches. Unsafe links are rejected.
+A compatible Hub can also publish team notices. Use `/fleet-notices` in the terminal or `/fleet-ack <id>` to acknowledge a notice. Immediate desktop and web dialogs are unavailable. Only the notification feed polls periodically, roughly every 90 seconds.
 
-One verified writable file allows edits. On Hubs advertising `config_access`,
-multiple files, inline settings (`OPENCODE_CONFIG_CONTENT`) and read-only
-files allow inventory only. Fleet reports the access category without paths.
-Project files alone cannot authorize management. Edits keep JSONC comments.
-Ownership and undo are tracked separately for each config path.
-Existing values are preserved unless a managed value still matches the last
-Fleet edit or an administrator explicitly selects force. Restart to load edits.
+The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify`. For a separate feed, set `options.url` or `FLEET_NOTIFY_URL` and select the provider explicitly. `FLEET_NOTIFY_API_KEY` overrides the feed credential only.
 
-Local state and the last backup under the plugin's state directory in
-`management/` can contain credentials. They are private local files. Do not
-share them. Undo restores the previous file only if no later edits occurred.
-Use `/fleet-doctor` to inspect startup status.
+## Troubleshooting
 
-## Troubleshooting a missing device
+| Symptom | What to check |
+| --- | --- |
+| Device missing from Fleet | Fully restart the host. Run `/fleet-doctor` and check the loaded package, v2 mode and management line. Verify the Fleet entry and HTTPS provider are in user settings. |
+| No provider key | Verify the provider ID and its active key in OpenCode. |
+| Hub discovery failed | Check the provider origin's `/.well-known/fleet-notify` response from the machine running OpenCode. Verify HTTPS connectivity and Hub settings. |
+| Inventory only | Check for multiple configuration files, inline settings and file permissions. |
+| Plugin still on an old version | On OpenCode 2, run `opencode plugin update opencode-litellm-fleet` using the name currently in your config, then restart the host. |
+| MCP tools missing | Check `opencode mcp list` and the permissions assigned to the developer's key. |
 
-Fully quit OpenCode, including the server that hosts the plugin. Reopen it,
-wait a few seconds, then enter `/fleet-doctor` in OpenCode. If the report does
-not display, check the latest load and management lines in `fleet-notify.log`
-under `~/.local/state/opencode-fleet-notify` or
-`%LOCALAPPDATA%\opencode-fleet-notify` on Windows. An explicit
-`XDG_STATE_HOME` overrides the default state root.
+Logs retain the original directory for compatibility. Look for `fleet-notify.log` under `~/.local/state/opencode-fleet-notify` or `%LOCALAPPDATA%\opencode-fleet-notify` on Windows. An explicit `XDG_STATE_HOME` replaces the default state root. Share only the relevant status line and versions. Keep keys, raw configuration and backups private.
 
-- Verify the **loaded** plugin is 0.10.0 or later and the entry mode is v2.
-  An `@latest` entry can still load an older cached build. On OpenCode 2,
-  run `opencode plugin update opencode-litellm-fleet` in a terminal, then quit
-  and relaunch. Check for a version pin if the old version persists.
-- For a skipped check, verify user configuration includes the Fleet plugin
-  and matching HTTPS provider (default ID `litellm`), the provider key is
-  available, and the intended Hub advertises management. Respect local
-  opt-outs. Check any custom paths are absolute and outside the project.
-- If management reports success, refresh Fleet on the same Hub and verify
-  the account owning the provider key. The short device ID in newer reports
-  corresponds to the device suffix in the app.
-- For failures, share just the loaded versions, entry mode and management
-  line with the administrator. Never share keys, backups or raw settings.
+## Development
 
-## LiteLLM skills, MCP, and model metadata
-
-The plugin automatically reads LiteLLM's existing `/claude-code/plugins` and
-`/model/info` endpoints and derives its aggregate `/mcp` endpoint using the
-configured provider's base URL and matching API key. A trailing `/v1` is removed
-while proxy prefixes such as `/api` are preserved. No dashboard endpoint or extra
-credential is needed. Skills/metadata were introduced in 0.6.0 and MCP in 0.7.0.
-
-The provider named `litellm` is selected automatically. Otherwise, the plugin uses
-an unambiguous provider matching the notification URL's origin. Set plugin option
-`provider` to select a different ID explicitly. Set `skills: false`, `mcp: false`,
-or `modelMetadata: false` to disable a feature. Notification credential overrides
-do not override the LiteLLM provider's credential.
-
-### Additive skills sync
-
-- Sync the catalog visible to that key **at startup only**: restart OpenCode to receive new or
-  updated skills, MCP tools, model metadata or a rotated key. A feature that fails at startup is
-  retried with backoff (quick at first, then at most hourly) until it succeeds once. A long-running
-  desktop or `serve` process keeps what it loaded. Notification polling (about every 90 seconds)
-  is separate. Skills live on the OpenCode server in
-  `$XDG_CONFIG_HOME/opencode/skills` (normally `~/.config/opencode/skills`).
-- Download the catalog's external sources without sending the LiteLLM key.
-  Supported sources: public HTTPS GitHub/Git repositories, Git subdirectories,
-  and direct HTTPS ZIP archives. Git sources require Git on the server; refs must
-  be branch/tag names. Private source authentication and tar archives are not
-  supported. Archive URLs must resolve directly without an HTTP redirect.
-- Install `SKILL.md` subtrees and their supporting files, not arbitrary plugin
-  hooks, commands, or MCP registrations. Files are stored as regular files;
-  bundled scripts should be invoked through their interpreter.
-- Preserve personal skill names and any locally modified managed skill, including
-  added files. Conflicts are skipped and logged. Removed catalog entries do not
-  delete local skills. The hidden `.fleet-state.json` tracks ownership and hashes.
-- A stable catalog version or archive digest avoids downloading unchanged skills.
-  Publishers must change the version when content changes. Without a version or
-  digest, the source is fetched again to compare file hashes; unchanged files are
-  not rewritten.
-- Downloads and extraction are bounded; unsafe paths and Git symlinks are refused.
-  Syncs are serialized, with recovery for locks left by exited processes.
-- V2 reloads skill discovery after writes. V1 discovers the folder normally;
-  an already-open project may need a reload to refresh cached skill listings.
-
-### Automatic MCP gateway
-
-- One in-memory remote entry named `fleet-litellm` connects to the provider's
-  aggregate `/mcp` route. For a provider base URL of
-  `https://gateway.example.com/api`, the MCP URL is
-  `https://gateway.example.com/api/mcp`.
-- The connection sends the developer key only as
-  `x-litellm-api-key: Bearer <key>` and disables OAuth for this API-key connection.
-  LiteLLM returns only tools allowed to that key/team and enforces permissions on
-  every call. Upstream MCP URLs and credentials are never copied to the client.
-- MCP discovery leaves saved OpenCode configuration unchanged. A developer-owned
-  `fleet-litellm` collision is preserved and logged instead of overwritten.
-- Newly permitted tools are discovered when OpenCode restarts. If the connection fails at
-  startup, the plugin reconnects it with backoff until it connects once. New sessions and
-  elapsed time do not trigger a refresh. V2 reconciles only this entry; V1 reconnects it
-  through OpenCode's MCP API.
-- Updating/reloading the plugin enables the feature by default. Set `mcp: false`
-  in the existing plugin options to opt out. LiteLLM with no permitted MCP tools
-  simply provides an empty catalog.
-- MCP tool descriptions consume model context. Administrators should expose
-  appropriately scoped servers/tools rather than an unnecessarily large catalog.
-
-To confirm operation, run `opencode mcp list` or inspect OpenCode's MCP status:
-`fleet-litellm` should be connected and permitted tools should be available. Ask
-for a harmless tool explicitly by name and verify its real result. A direct
-`tools/list` request to the same `/mcp` URL with that developer key must show only
-the key's permitted catalog; a denied key must not be able to call those tools.
-
-### Native model fields
-
-LiteLLM prices are converted from dollars per token to OpenCode's dollars per
-million tokens. Reported input/output limits and prices enrich the existing model
-metadata. V1 uses an in-memory configuration hook; V2 uses a provider transform.
-Saved OpenCode configuration is not rewritten by the plugin.
-
-Missing/null data preserves existing values. Duplicate deployment aliases are
-skipped. V2 context-tier pricing is preserved, and a model without a cost baseline
-needs all four prices (input/output/cache read/cache write) before a baseline can
-be created. V1 only writes valid complete cost/limit objects. The plugin cannot
-supply a context limit LiteLLM does not report. V1 metadata refreshes on project
-configuration reload; V2 loads it at startup.
-
-OpenCode's Context **Usage** remains context percentage and **Total Cost** remains
-session cost calculated by OpenCode. Pricing changes affect subsequent accounting;
-existing message costs are not retroactively rewritten. These values are not
-LiteLLM's daily invoice totals. No daily key-spend field or new UI is added.
-
-### Local verification
-
-Run `npm run build`, `npm run typecheck`, and `npm test`. Real-host fixture checks use temporary HOME
-and XDG directories, fake LiteLLM responses, a local HTTPS archive server, and a
-streamable-HTTP MCP server:
+Use Node.js 20.3+ and an OpenCode binary for host tests. The integration tests use temporary profiles, local fixtures and synthetic credentials.
 
 ```sh
-OPENCODE_BINARY=/path/to/opencode npm run test:features:host
-OPENCODE_BINARY=/path/to/opencode-v1 npm run test:features:host -- --legacy
-```
-
-On Linux with OpenCode desktop installed, `npm run test:desktop` exercises its
-actual embedded Node server. Set `OPENCODE_DESKTOP_APP` and
-`OPENCODE_DESKTOP_ASAR` for non-default installation paths.
-
-The fixture requires OpenSSL. It makes no model calls and never uses a real key.
-It checks MCP connection, tool discovery, a harmless call, denied credentials,
-offline-at-startup recovery, no re-sync on new sessions, new tools after restart, and byte-for-byte unchanged saved config.
-
-## Diagnostics and updates
-
-**Staying current without pinning.** OpenCode does not refresh `opencode-litellm-fleet@latest`
-once it is cached (1.x never; 2.x only from 2.4.0), and no config option changes that. Since 0.9.1
-the plugin refreshes itself: when it learns a newer release exists it removes its own stale
-`@latest` cache entry as OpenCode exits, and the next start installs the current version. Keep
-`"opencode-litellm-fleet@latest"` in your config and just restart OpenCode after a release. It
-never touches exact pins (`@x.y.z`), local-path installs or other plugins. Opt out with plugin
-option `autoRefresh: false` or `FLEET_NOTIFY_AUTO_REFRESH=0`. Versions before 0.9.1 need one
-manual clear: `rm -rf ~/.cache/opencode/npm/opencode-fleet-notify@* ~/.cache/opencode/packages/opencode-fleet-notify@*`
-(with OpenCode closed).
-
-- **Update notice.** Starting in 0.10.1, on every startup the plugin checks the public npm registry in the background
-  (`/opencode-litellm-fleet/latest`, no credentials, 4 s timeout). If npm is unavailable, the
-  installed copy stays in place and the next startup retries. If a newer version exists it shows a toast (OpenCode 1.x server
-  toast; 2.x terminal toast; otherwise the log, `/fleet-doctor`, and `sessionMessages`
-  when enabled). When the cache refresh is active it says to restart OpenCode; otherwise it
-  gives the manual fix: pin the exact version; `opencode plugin update
-  opencode-litellm-fleet` on 2.x; delete `~/.cache/opencode/packages/opencode-litellm-fleet@latest`
-  on 1.x. Opt out with plugin option `updateCheck: false` or `FLEET_NOTIFY_UPDATE_CHECK=0`.
-- **`/fleet-doctor`.** Prints plugin version (and latest known), OpenCode version and
-  entry mode where detectable, OS, node/bun runtime, missing host APIs, and a status per
-  feature (`notifications`, `skills`, `mcp`, `modelMetadata`): `ok`,
-  `skipped:<reason>` (no provider matched, no apiKey, disabled by option, host lacks an
-  API, developer-owned MCP entry preserved) or `failed:<error>` (including "git not found
-  on PATH" for Git skill sources). Credentials are masked. On 2.x the report is queued
-  as session input (no model call; same desktop/web limitation as below). On 1.x the
-  command asks the model to read `<state dir>/fleet-doctor.txt` and print it.
-- **Isolation.** Notifications, skills, MCP and model metadata fail independently and
-  never throw into OpenCode. Host APIs are feature-tested, not version-checked.
-- **Log file.** `fleet-notify.log` in `$XDG_STATE_HOME/opencode-fleet-notify` (default
-  `~/.local/state/opencode-fleet-notify`; `%LOCALAPPDATA%\opencode-fleet-notify` on
-  Windows). One file, capped at 128 KB with one `.1` backup, secrets masked. It records
-  load (version, host, runtime), feature status changes, update availability and failures.
-- Requirements: Node 20.3+ is recommended; an `AbortSignal.any` fallback keeps older
-  runtimes working. Git must be on `PATH` for Git skill sources.
-
-## OpenCode 2 installation
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [{
-    "package": "opencode-litellm-fleet@latest",
-    "options": { "url": "https://gateway.example.com/api/fleet" }
-  }]
-}
-```
-
-The terminal entry point loads automatically alongside the server entry point.
-For a local checkout, replace the package name with its absolute directory path.
-Restart/reload OpenCode after changing the configuration.
-
-If the gateway serves `/.well-known/fleet-notify` with a `feed_url` on the same
-origin, the package name alone is enough. The plugin uses OpenCode's resolved
-provider configuration (including JSONC and environment/file substitutions).
-
-Server URL precedence:
-
-1. Plugin `options.url`.
-2. `FLEET_NOTIFY_URL`.
-3. `$XDG_CONFIG_HOME/opencode/fleet-notify.json` (`~/.config` by default), with `{"url":"..."}`.
-4. Discovery from configured provider `settings.baseURL` origins.
-
-Credentials: an explicit `FLEET_NOTIFY_API_KEY` takes precedence. Otherwise the
-plugin selects the provider matching the gateway origin, using its active key
-integration before `settings.apiKey`. It never takes an arbitrary credential from
-another provider. For a separately hosted fleet service, or ambiguous providers,
-set `options.provider` to the gateway's provider ID alongside `options.url`.
-Cross-origin discovery is ignored; explicit configuration is required.
-
-## Notifications and acknowledgments
-
-- Poll once at startup and on new root sessions, then roughly every 90 seconds
-  with jitter and exponential failure backoff. Discovery retries if provider
-  configuration is not ready during plugin startup.
-- Terminal: first-seen notices open a center dialog. Required notices offer
-  **Acknowledge** and **Later**. Later/Escape never records an acknowledgment;
-  required notices reappear after approximately 90 seconds.
-- Confirming sends an immediate receipt. Success is shown only after a successful
-  backend response. Failed receipts remain queued for retry across restarts.
-- **There is no auto-ack after repeated displays.** A 404 is not a receipt.
-- At most five dialogs per batch. New notices take priority over repeat reminders.
-- `/fleet-notices` opens the terminal inbox immediately, including already-seen
-  notices. Select a notice to read it and acknowledge it if required.
-- `/fleet-ack <id>` is an explicit server command for acknowledging a notice.
-- Full and notification-only feeds use separate ETags. Removed/expired notices
-  leave the active list. Unknown item types are ignored.
-- V2 state uses OpenCode plugin storage, scoped by location and a hash of the
-  server URL/key. Credentials are not stored in that state. Old V1 automatic
-  receipt state is not imported as proof of human acknowledgment.
-
-### Desktop and web limitation (verified on 2.1.1)
-
-**Immediate desktop/web notification rendering is unresolved.** Terminal plugins
-cannot supply desktop dialogs. The actual host's `session.synthetic` with
-`resume: false` puts input into a pending inbox; an idle web session shows neither
-that input nor a notification. It does not append a visible transcript message.
-
-`options.sessionMessages: true` opts into queueing notices for the next normal
-session turn. It is **off by default**, does not start a model turn, and is not an
-immediate notification solution. `/fleet-notices` is a terminal UI command.
-The `/fleet-ack` command performs the receipt immediately, but its textual feedback
-uses this same queued-message API. Terminal dialog feedback is immediate.
-
-## OpenCode 1 compatibility
-
-The package retains the official dual-generation export. V1 **1.18.29+** calls
-`server()` and the legacy `tui()` entry; V2 calls `setup()` on both entries. Use
-V1's singular `plugin` configuration and tuple options on those hosts:
-
-```json
-{"plugin": [["opencode-litellm-fleet@0.11.0", {"url":"https://gateway.example.com/api/fleet"}]]}
-```
-
-The retained legacy path also removes three-display auto-acknowledgment and adds
-network deadlines. It still uses its original file bridge, credential resolution,
-and `fleet_ack` tool. MCP registration, denied credentials, and
-offline recovery are exercised against the installed desktop's embedded V1 server.
-
-## Protocol
-
-`GET {url}/feed` returns `{ "version": 1, "etag": "...", "items": [...] }`.
-Interval polls use `?types=notification`; `If-None-Match` allows 304 responses.
-Requests authenticate with the gateway key in the Bearer header.
-
-```json
-{
-  "id": "maintenance-1",
-  "type": "notification",
-  "severity": "critical",
-  "title": "Planned maintenance",
-  "body": "Gateway restart tonight.",
-  "requires_ack": true,
-  "expires_at": "2026-12-01T00:00:00Z"
-}
-```
-
-`POST {url}/ack/{id}` sends `{ "action": "ack" }`. Any successful HTTP response
-confirms receipt; other responses retry. Acknowledgments are idempotent server-side.
-The plugin sends no code, prompts, or session contents to the fleet service.
-Skill synchronization and automatic MCP gateway registration are implemented as described above.
-
-## Development and verification
-
-```sh
-npm install
+npm ci
 npm run typecheck
 npm test
-npm run mock-server
-OPENCODE_BINARY=/absolute/path/to/opencode node scripts/verify-host.mjs
-OPENCODE_BINARY=/absolute/path/to/opencode node scripts/verify-host.mjs --discovery
+npm run build
+OPENCODE_BINARY=/absolute/path/to/opencode npm run test:features:host
+OPENCODE_BINARY=/absolute/path/to/opencode npm run test:host
 ```
 
-The host check uses temporary configuration/storage, localhost fixtures and a
-fake key. It checks real plugin loading, entry discovery, feed retrieval, explicit
-slash-command acknowledgment, reload persistence and zero model output tokens.
-It does not publish, contact production, or alter the user's OpenCode configuration.
-Pass an extracted package directory as its argument to check a packed artifact.
-
-Manual verification on **OpenCode 2.1.1**, 2026-10-21:
-
-- Actual terminal displayed both the information dialog and the required notice's
-  **Later / Acknowledge** dialog.
-- Confirm produced an actual mock-backend receipt and an acknowledgment-success toast.
-- `/fleet-notices` and the Fleet notices palette action both opened the live
-  terminal inbox; selecting a previously seen notice displayed its full text.
-- Actual web UI stayed blank while `resume:false` notices were in the inbox;
-  desktop support is therefore not claimed.
-
-Official references: [migration](https://opencode.ai/v2/docs/build/plugins/migrate-v1/),
-[CLI dialogs](https://opencode.ai/v2/docs/build/plugins/cli/),
-[RPC](https://opencode.ai/v2/docs/build/plugins/rpc/).
-
-MIT — see LICENSE.
+[Changelog](https://github.com/sharifderhem/opencode-litellm-fleet/blob/main/CHANGELOG.md) · [MIT license](https://github.com/sharifderhem/opencode-litellm-fleet/blob/main/LICENSE)

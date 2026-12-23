@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Rewrite the README around LiteLLM integration, Fleet Management and migration. No runtime changes.
+
 ## 0.11.0
 
 - Rename the npm package to `opencode-litellm-fleet`. Keep the existing OpenCode
