@@ -13,6 +13,8 @@ export type Config = Record<string, unknown>
 export type State = {
   device: string
   target?: string
+  /** Hash of the Hub origin. Absent in state written before this field existed. */
+  hub?: string
   profiles?: Record<string, Pick<State, 'owned' | 'backup'>>
   owned: Record<string, unknown>
   completed: Record<string, Result>

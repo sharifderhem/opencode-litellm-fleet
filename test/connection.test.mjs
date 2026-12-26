@@ -255,3 +255,53 @@ test('unreadable management state is moved aside and the device checks in again'
   }
   assert.match(await readFile(join(stateDir(), 'fleet-notify.log'), 'utf8'), /Management state was unreadable/)
 })
+
+test('a rotated key keeps ownership of the same file but never the device ID, work or undo data', async (t) => {
+  const m = await managed(t, { plugins: [['personal', { mine: 1 }]] })
+  m.hub.actions = () => [
+    work({ kind: 'plugin', name: 'personal', intent: 'disable', mode: 'force' }),
+    work({ kind: 'plugin', name: 'fleetpkg', value: '1.0.0' }),
+  ]
+  await m.start().done
+  const first = m.last('sync').device_id
+  const [name] = (await readdir(m.states)).filter((f) => f.endsWith('.json'))
+  const original = JSON.parse(await readFile(join(m.states, name), 'utf8'))
+  await writeFile(join(m.states, name), JSON.stringify({ ...original, completed: { [randomUUID()]: 'updated' } }))
+  m.provider.settings.apiKey = 'rotated-key'
+  m.hub.actions = () => []
+  await m.start().done
+  assert.notEqual(m.last('sync').device_id, first)
+  assert.deepEqual(m.last('sync').inventory.disabled_plugins, ['personal'])
+  const [other] = (await readdir(m.states)).filter((f) => f.endsWith('.json') && f !== name)
+  const rotated = JSON.parse(await readFile(join(m.states, other), 'utf8'))
+  assert.deepEqual(rotated.completed, {})
+  assert.equal(rotated.backup, undefined)
+  m.hub.actions = () => [
+    work({ kind: 'plugin', name: 'personal', intent: 'enable', mode: 'force' }),
+    work({ kind: 'plugin', name: 'fleetpkg', value: '1.0.1', mode: 'managed' }),
+  ]
+  await m.start().done
+  assert.deepEqual(m.last('report').results.map((r) => r.status), ['restart_required', 'restart_required'])
+  assert.deepEqual((await m.read()).plugin, ['opencode-litellm-fleet@latest', 'fleetpkg@1.0.1', ['personal', { mine: 1 }]])
+})
+
+test('ownership is not taken from another Hub, another file or state of unknown origin', async (t) => {
+  const m = await managed(t)
+  await m.start().done
+  const [name] = (await readdir(m.states)).filter((f) => f.endsWith('.json'))
+  const state = JSON.parse(await readFile(join(m.states, name), 'utf8'))
+  const owned = { 'plugin:x': { disabled: 'x@1.0.0', key: 'plugin' } }
+  let n = 0
+  for (const other of [{ hub: 'f'.repeat(64) }, { hub: undefined }, { target: 'f'.repeat(64) }]) {
+    await writeFile(join(m.states, name), JSON.stringify({ ...state, owned, ...other }))
+    m.provider.settings.apiKey = 'fresh-key-' + n++
+    await m.start().done
+    assert.deepEqual(m.last('sync').inventory.disabled_plugins, [])
+  }
+  // State written by earlier versions keeps its device ID and ownership.
+  await writeFile(join(m.states, name), JSON.stringify({ ...state, owned, hub: undefined }))
+  m.provider.settings.apiKey = 'first-key'
+  await m.start().done
+  assert.equal(m.last('sync').device_id, state.device)
+  assert.deepEqual(m.last('sync').inventory.disabled_plugins, ['x'])
+})

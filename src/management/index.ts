@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rmdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rmdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { locateCacheEntry } from '../refresh.js'
@@ -42,6 +42,30 @@ async function loadState(path: string): Promise<State> {
   const state = { device: randomUUID(), owned: {}, completed: {} }
   await atomic(path, JSON.stringify(state))
   return state
+}
+
+// A rotated key starts a new device, but edits Fleet made to this same file for the same Hub
+// stay managed and disabled entries stay restorable. Never copy the other key's device ID,
+// completed work or undo data.
+async function ownershipOf(root: string, hub: string, target: string): Promise<State['owned']> {
+  let newest = 0
+  let owned: State['owned'] | undefined
+  for (const name of await readdir(root)) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
+    try {
+      const file = join(root, name)
+      const { mtimeMs } = await stat(file)
+      const other = parseState(await readFile(file, 'utf8'))
+      if (other?.hub !== hub || mtimeMs <= newest) continue
+      const found = other.target === target ? other.owned : other.profiles?.[target]?.owned
+      if (!found) continue
+      newest = mtimeMs
+      owned = found
+    } catch {
+      // Another key's unreadable state never blocks this one.
+    }
+  }
+  return owned ?? {}
 }
 
 // One startup and its retries. `handled` keeps a retry from applying work twice, for example when only the
@@ -110,8 +134,10 @@ async function manage(
     if (config) {
       // One device per credential, but never transfer ownership or undo data to a different file.
       const target = digest(config.path)
-      if (state.target !== target) {
-        if (state.target || source.mode !== 'standard') {
+      const hub = digest(origin)
+      if (state.target !== target || state.hub !== hub) {
+        const unused = !state.target && !state.profiles && !Object.keys(state.owned).length
+        if (state.target !== target && (state.target || source.mode !== 'standard')) {
           // Preserve disabled component settings for a later return to this file.
           const profiles = (state.profiles ??= {})
           if (state.target && /^[a-f0-9]{64}$/.test(state.target))
@@ -121,7 +147,9 @@ async function manage(
           state.backup = saved?.backup
           delete profiles[target]
         }
+        if (unused) state.owned = await ownershipOf(root, hub, target)
         state.target = target
+        state.hub = hub
         await save(state)
       }
     }
