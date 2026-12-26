@@ -94,10 +94,11 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
       }
       extraPaths = (config as typeof config & { skills?: { paths?: string[] } }).skills?.paths ?? []
       // V1 invokes provider.models before custom providers enter its database.
+      // OpenCode waits for this hook, so a slow Hub gets 2 s; the next start tries again.
       // Enrich the in-memory config instead so custom LiteLLM providers work too.
       if (options.modelMetadata !== false) {
         try {
-          const metadata = modelMetadata(await gatewayGet(gateway, 'model/info', abort.signal))
+          const metadata = modelMetadata(await gatewayGet(gateway, 'model/info', abort.signal, 2000))
           const provider = config.provider![selected.id]
           const models = provider.models ??= {}
           for (const [alias, info] of metadata) {

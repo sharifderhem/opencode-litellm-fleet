@@ -1,16 +1,18 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readFile, writeFile, mkdir } from "node:fs/promises"
-import type { Plugin } from "@opencode-ai/plugin"
+import type { Hooks, Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin"
 
-import { health, PACKAGE_NAME, VERSION } from "./health.js"
+import { selectProvider, type ProviderCandidate } from "./gateway.js"
+import { errorText, health, PACKAGE_NAME, VERSION } from "./health.js"
 const SERVICE = "fleet-notify"
 const POLL_INTERVAL_MS = 90_000
 const POLL_JITTER = 0.2
 const BACKOFF_BASE_MS = 30_000
 const BACKOFF_CAP_MS = 15 * 60_000
 const MAX_TOASTS_PER_POLL = 5
+const STARTUP_WAIT_MS = 1_000
 const STATE_DIR = join(homedir(), ".local", "state", "opencode-fleet-notify")
 const STATE_FILE = join(STATE_DIR, "state.json")
 /** Written by the TUI module (./tui); the server plugin POSTs queued acks. */
@@ -109,121 +111,97 @@ async function saveState(state: State): Promise<void> {
 const GLOBAL_CONFIG = join(homedir(), ".opencode", "opencode.json")
 const CONFIG_FILE = join(homedir(), ".config", "opencode", "fleet-notify.json")
 
-/** First provider entry's apiKey and baseURL from a config file
- * (provider.*.options.apiKey/baseURL or provider.*.apiKey/baseURL).
- * Returns {} when the file is missing/unreadable. */
-async function providerFromConfig(path: string): Promise<{ apiKey?: string; baseURL?: string }> {
+/** Every provider in a config file (provider.*.options.apiKey/baseURL or provider.*.apiKey/baseURL).
+ * Returns [] when the file is missing/unreadable. */
+async function providersFromConfig(path: string): Promise<ProviderCandidate[]> {
   try {
     const parsed = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
-    const providers = parsed.provider
-    if (!providers || typeof providers !== "object") return {}
-    for (const entry of Object.values(providers as Record<string, unknown>)) {
-      if (!entry || typeof entry !== "object") continue
-      const e = entry as Record<string, unknown>
-      const options = e.options as Record<string, unknown> | undefined
-      const apiKey = options?.apiKey ?? e.apiKey
-      const baseURL = options?.baseURL ?? e.baseURL
-      if (typeof apiKey === "string" && apiKey.length > 0) {
-        return {
-          apiKey,
-          baseURL: typeof baseURL === "string" && baseURL.length > 0 ? baseURL : undefined,
-        }
-      }
-    }
+    if (!parsed.provider || typeof parsed.provider !== "object") return []
+    return Object.entries(parsed.provider as Record<string, any>).map(([id, entry]) => ({
+      id,
+      apiKey: entry?.options?.apiKey ?? entry?.apiKey,
+      baseURL: entry?.options?.baseURL ?? entry?.baseURL,
+    }))
   } catch {
-    // missing or unreadable config — not an error
+    return [] // missing or unreadable config — not an error
   }
-  return {}
 }
 
-/** The gateway origin a provider baseURL points at (e.g.
- * "https://gateway.example.com/api" → "https://gateway.example.com"). */
-function originOf(baseURL: string | undefined): string | null {
-  if (!baseURL) return null
-  try {
-    return new URL(baseURL).origin
-  } catch {
-    return null
-  }
+const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0
+
+/** The configured provider this plugin serves, or every candidate when nothing identifies one. */
+function eligible(providers: ProviderCandidate[], options: Record<string, unknown>): ProviderCandidate[] {
+  const selected = selectProvider(providers, options)
+  if (selected) return [selected]
+  return typeof options.provider === "string" ? [] : providers
 }
 
 /**
- * Resolve the gateway API key.
- * Precedence: (1) ~/.local/share/opencode/auth.json entries,
- * (2) provider apiKey in project opencode.json, (3) in global
+ * Resolve the API key of one provider. A key saved for any other provider is never used.
+ * Precedence: (1) its ~/.local/share/opencode/auth.json entry,
+ * (2) its apiKey in project opencode.json, (3) in global
  * ~/.opencode/opencode.json, (4) FLEET_NOTIFY_API_KEY env var.
  */
-async function resolveApiKey(): Promise<string | null> {
+async function resolveApiKey(providerID: string, providers: ProviderCandidate[]): Promise<string | null> {
   try {
-    const raw = await readFile(AUTH_FILE, "utf8")
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    for (const value of Object.values(parsed)) {
-      if (value && typeof value === "object") {
-        const entry = value as Record<string, unknown>
-        const candidate = entry.key ?? entry.token ?? entry.access ?? entry.apiKey
-        if (typeof candidate === "string" && candidate.length > 0) return candidate
-      } else if (typeof value === "string" && value.length > 0) {
-        return value
-      }
-    }
+    const entry = JSON.parse(await readFile(AUTH_FILE, "utf8"))[providerID]
+    if (entry?.type === "api" && typeof entry.key === "string" && entry.key) return entry.key
   } catch {
     // no auth file or unreadable — fall through
   }
-  const projectKey = await providerFromConfig(join(process.cwd(), "opencode.json"))
-  if (projectKey.apiKey) return projectKey.apiKey
-  const globalKey = await providerFromConfig(GLOBAL_CONFIG)
-  if (globalKey.apiKey) return globalKey.apiKey
-  const env = process.env.FLEET_NOTIFY_API_KEY
-  if (typeof env === "string" && env.length > 0) return env
-  return null
+  for (const { id, apiKey } of providers) {
+    if (id === providerID && typeof apiKey === "string" && apiKey) return apiKey
+  }
+  return process.env.FLEET_NOTIFY_API_KEY || null
 }
 
 /**
- * Resolve the fleet server URL.
+ * Resolve the fleet server URL and the provider whose key it receives.
  * Precedence: (1) plugin options from the opencode.json tuple form
  *     ("plugin": [["opencode-fleet-notify", { "url": "..." }]]),
  * (2) FLEET_NOTIFY_URL env var,
  * (3) ~/.config/opencode/fleet-notify.json {"url": ...},
- * (4) auto-discovery: every provider baseURL origin's
+ * (4) auto-discovery: each eligible provider origin's
  *     /.well-known/fleet-notify → {"feed_url": ...}, first answer wins.
- * Returns { url, source } or null.
  */
-async function resolveFleetUrl(
-  options: Record<string, unknown> | undefined,
-): Promise<{ url: string; source: string } | null> {
-  const optUrl = options?.url
-  if (typeof optUrl === "string" && optUrl.length > 0) return { url: optUrl, source: "options" }
+async function resolveFleetServer(
+  options: Record<string, unknown>,
+): Promise<{ url: string; source: string; apiKey: string | null } | null> {
+  const project = await providersFromConfig(join(process.cwd(), "opencode.json"))
+  const globalCfg = await providersFromConfig(GLOBAL_CONFIG)
+  const all = [...project, ...globalCfg]
 
+  let explicit = isText(options.url) ? { url: options.url, source: "options" } : undefined
   const envUrl = process.env.FLEET_NOTIFY_URL
-  if (typeof envUrl === "string" && envUrl.length > 0) return { url: envUrl, source: "env" }
-
-  try {
-    const parsed = JSON.parse(await readFile(CONFIG_FILE, "utf8")) as Record<string, unknown>
-    if (typeof parsed.url === "string" && parsed.url.length > 0) {
-      return { url: parsed.url, source: "file" }
+  if (!explicit && isText(envUrl)) explicit = { url: envUrl, source: "env" }
+  if (!explicit) {
+    try {
+      const { url } = JSON.parse(await readFile(CONFIG_FILE, "utf8")) as Record<string, unknown>
+      if (isText(url)) explicit = { url, source: "file" }
+    } catch {
+      // no plugin config file — try discovery
     }
-  } catch {
-    // no plugin config file — try discovery
+  }
+  if (explicit) {
+    const wanted = { ...options, url: explicit.url }
+    const id = isText(options.provider) ? options.provider : (selectProvider(project, wanted) ?? selectProvider(globalCfg, wanted))?.id
+    return { ...explicit, apiKey: await resolveApiKey(id ?? "litellm", all) }
   }
 
-  const project = await providerFromConfig(join(process.cwd(), "opencode.json"))
-  const globalCfg = await providerFromConfig(GLOBAL_CONFIG)
-  // Try every candidate origin until one answers — a provider may point at a
+  // Try every candidate until one answers — a provider may point at a
   // raw gateway that doesn't host the discovery document (e.g. a project
   // config with a direct IP while the global config has the real origin).
-  const origins = [originOf(project.baseURL), originOf(globalCfg.baseURL)].filter(
-    (o, i, all): o is string => o !== null && all.indexOf(o) === i,
-  )
-  for (const origin of origins) {
+  for (const { id, baseURL } of [...eligible(project, options), ...eligible(globalCfg, options)]) {
     try {
+      const { origin } = new URL(baseURL as string)
       const res = await fetch(`${origin}/.well-known/fleet-notify`, {
         signal: AbortSignal.timeout(5000),
       })
-      if (res.ok) {
-        const doc = (await res.json()) as Record<string, unknown>
-        if (typeof doc.feed_url === "string" && doc.feed_url.length > 0) {
-          return { url: doc.feed_url, source: "discovery" }
-        }
+      if (!res.ok) continue
+      const { feed_url } = (await res.json()) as Record<string, unknown>
+      // A feed on another origin needs an explicit url: discovery must not redirect this provider's key.
+      if (isText(feed_url) && new URL(feed_url).origin === origin) {
+        return { url: feed_url, source: "discovery", apiKey: await resolveApiKey(id, all) }
       }
     } catch {
       // this origin doesn't host discovery — try the next
@@ -259,7 +237,18 @@ function nextDelay(failures: number): number {
   return backoff * (1 + (Math.random() * 2 - 1) * POLL_JITTER)
 }
 
-export const FleetNotify: Plugin = async ({ client }, options) => {
+const ackTool = (acknowledge: (id: string) => Promise<boolean>) => tool({
+  description: "Acknowledge a fleet notification by id so it stops re-appearing",
+  args: {
+    id: tool.schema.string().describe("The notification id to acknowledge"),
+  },
+  async execute(args) {
+    const ok = await acknowledge(args.id)
+    return ok ? `Acknowledged ${args.id}` : `Failed to acknowledge ${args.id}`
+  },
+})
+
+const connect: Plugin = async ({ client }, options) => {
   const log = async (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) => {
     try {
       await client.app.log({ body: { service: SERVICE, level, message, extra } })
@@ -268,7 +257,7 @@ export const FleetNotify: Plugin = async ({ client }, options) => {
     }
   }
 
-  const resolved = await resolveFleetUrl(options)
+  const resolved = await resolveFleetServer(options ?? {})
   if (!resolved) {
     health.set("notifications", "skipped:no fleet server found (set options.url / FLEET_NOTIFY_URL, fleet-notify.json, or /.well-known/fleet-notify)")
     await log(
@@ -281,10 +270,10 @@ export const FleetNotify: Plugin = async ({ client }, options) => {
   await log("info", `fleet-notify ${VERSION}: server from ${resolved.source}`)
   const base = url.replace(/\/+$/, "")
 
-  const apiKey = await resolveApiKey()
+  const apiKey = resolved.apiKey
   if (!apiKey) {
-    health.set("notifications", "skipped:no apiKey found (auth.json, provider options, or FLEET_NOTIFY_API_KEY)")
-    await log("debug", "disabled: no API key found in auth.json, opencode.json providers, or FLEET_NOTIFY_API_KEY")
+    health.set("notifications", "skipped:no apiKey found for the Fleet provider (its auth.json entry, its provider options, or FLEET_NOTIFY_API_KEY)")
+    await log("debug", "disabled: no API key found for the Fleet provider in auth.json, opencode.json, or FLEET_NOTIFY_API_KEY")
     return {}
   }
 
@@ -530,21 +519,30 @@ export const FleetNotify: Plugin = async ({ client }, options) => {
       }
     },
     tool: {
-      fleet_ack: tool({
-        description: "Acknowledge a fleet notification by id so it stops re-appearing",
-        args: {
-          id: tool.schema.string().describe("The notification id to acknowledge"),
-        },
-        async execute(args) {
-          const ok = await ackItem(args.id)
-          return ok ? `Acknowledged ${args.id}` : `Failed to acknowledge ${args.id}`
-        },
-      }),
+      fleet_ack: ackTool(ackItem),
     },
     dispose: async () => {
       stopped = true
       if (timer) clearTimeout(timer)
     },
+  }
+}
+
+/** OpenCode 1 waits for this function. A slow Hub finishes connecting in the background instead of delaying startup. */
+export const FleetNotify: Plugin = async (input, options) => {
+  let hooks: Hooks | undefined
+  const pendingAck = ackTool(async () => false)
+  const connecting = connect(input, options).then((value) => (hooks = value))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, STARTUP_WAIT_MS) })
+  await Promise.race([connecting, waited]).finally(() => clearTimeout(timer))
+  if (hooks) return hooks
+  health.set("notifications", "skipped:Hub is slow to answer, still connecting")
+  connecting.catch((error) => health.set("notifications", `failed:${errorText(error)}`))
+  return {
+    event: async (event) => hooks?.event?.(event),
+    tool: { fleet_ack: { ...pendingAck, execute: (args: { id: string }, context) => ((hooks?.tool?.fleet_ack as typeof pendingAck) ?? pendingAck).execute(args, context) } },
+    dispose: async () => { void connecting.then((value) => value.dispose?.(), () => {}) },
   }
 }
 

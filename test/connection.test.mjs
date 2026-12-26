@@ -305,3 +305,69 @@ test('ownership is not taken from another Hub, another file or state of unknown 
   assert.equal(m.last('sync').device_id, state.device)
   assert.deepEqual(m.last('sync').inventory.disabled_plugins, ['x'])
 })
+
+// ---- OpenCode 1 ----
+async function legacyRun(t, name, { auth, project, global, code = '', options = {} }) {
+  const home = join(testRoot, name)
+  const cwd = join(home, 'project')
+  await mkdir(join(home, '.local/share/opencode'), { recursive: true })
+  await mkdir(join(home, '.opencode'), { recursive: true })
+  await mkdir(cwd, { recursive: true })
+  if (auth) await writeFile(join(home, '.local/share/opencode/auth.json'), JSON.stringify(auth))
+  if (project) await writeFile(join(cwd, 'opencode.json'), JSON.stringify({ provider: project }))
+  if (global) await writeFile(join(home, '.opencode/opencode.json'), JSON.stringify({ provider: global }))
+  const { stdout } = await isolated(`
+    process.chdir(${JSON.stringify(cwd)})
+    const keep = setInterval(() => {}, 1000)
+    const sent = []
+    globalThis.reply = async url => url.includes('well-known') ? Response.json({ feed_url: new URL(url).origin + '/fleet' }) : Response.json({ version: 1, items: [], data: [] })
+    const real = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => { sent.push([String(url), init.headers?.Authorization]); return globalThis.reply(String(url), init, real) }
+    ${code}
+    const { default: mod } = await import(${JSON.stringify(src('index.ts'))})
+    const client = { app: { log: async () => {} }, tui: { showToast: async () => {} }, session: { list: async () => [] } }
+    let at = Date.now(); const hooks = await mod.server({ client, directory: process.cwd() }, ${JSON.stringify(options)}); const server = Date.now() - at
+    at = Date.now(); await hooks.config({ provider: ${JSON.stringify(global ?? project ?? {})} }); const config = Date.now() - at
+    await new Promise(r => setTimeout(r, globalThis.settle ?? 200))
+    console.log('RESULT' + JSON.stringify({ sent, server, config, tool: !!hooks.tool?.fleet_ack, ack: await hooks.tool?.fleet_ack?.execute({ id: 'n1' }) })); process.exit()`,
+  { HOME: home, USERPROFILE: home, XDG_STATE_HOME: '', XDG_DATA_HOME: '', XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '' })
+  return JSON.parse(stdout.split('RESULT')[1])
+}
+const hubProvider = (apiKey, baseURL = 'https://hub.test/api') => ({ options: { baseURL, ...(apiKey ? { apiKey } : {}) }, models: {} })
+const feedKeys = (run) => run.sent.filter(([url]) => url.includes('/fleet/feed')).map(([, key]) => key)
+
+test('OpenCode 1 sends the Hub only the key of the selected provider', async (t) => {
+  const auth = { anthropic: { type: 'oauth', access: 'ANTHROPIC-TOKEN' }, openai: { type: 'api', key: 'OPENAI-KEY' } }
+  const openai = { options: { apiKey: 'OPENAI-CONFIG-KEY', baseURL: 'https://openai.test/v1' } }
+  const [saved, config, named, none, explicit, foreign] = await Promise.all([
+    legacyRun(t, 'v1-saved', { auth: { ...auth, litellm: { type: 'api', key: 'hub-key' } }, global: { openai, litellm: hubProvider() } }),
+    legacyRun(t, 'v1-config', { auth, project: { openai, litellm: hubProvider('config-key') } }),
+    legacyRun(t, 'v1-named', { auth: { ...auth, company: { type: 'api', key: 'company-key' } }, global: { openai, company: hubProvider() }, options: { provider: 'company' } }),
+    legacyRun(t, 'v1-none', { auth, global: { openai, litellm: hubProvider() } }),
+    legacyRun(t, 'v1-explicit', { auth: { ...auth, litellm: { type: 'api', key: 'hub-key' } }, options: { url: 'https://hub.test/fleet' } }),
+    legacyRun(t, 'v1-foreign', { global: { litellm: hubProvider('hub-key') }, code: `globalThis.reply = async url => Response.json(url.includes('well-known') ? { feed_url: 'https://elsewhere.test/fleet' } : { data: [] })` }),
+  ])
+  assert.deepEqual(feedKeys(saved), ['Bearer hub-key'])
+  assert.deepEqual(feedKeys(config), ['Bearer config-key'])
+  assert.deepEqual(feedKeys(named), ['Bearer company-key'])
+  assert.deepEqual(feedKeys(none), [])
+  assert.deepEqual(feedKeys(explicit), ['Bearer hub-key'])
+  assert.deepEqual(feedKeys(foreign), [])
+  for (const run of [saved, config, named, none, explicit, foreign]) assert.doesNotMatch(JSON.stringify(run.sent), /ANTHROPIC|OPENAI-/)
+})
+
+test('OpenCode 1 startup does not wait on a hanging Hub, and a slow one still connects', async (t) => {
+  const base = await hangingServer(t)
+  const global = { litellm: hubProvider('hub-key', base + '/api') }
+  const [hung, slow] = await Promise.all([
+    legacyRun(t, 'v1-hung', { global, code: 'globalThis.reply = (url, init, real) => real(url, init)' }),
+    legacyRun(t, 'v1-slow', { global, code: `const quick = globalThis.reply; globalThis.settle = 1500
+      globalThis.reply = async url => { if (url.includes('well-known')) await new Promise(r => setTimeout(r, 1800)); return quick(url) }` }),
+  ])
+  assert.ok(hung.server < 1900, 'server() took ' + hung.server)
+  assert.ok(hung.config < 2900, 'config hook took ' + hung.config)
+  assert.equal(hung.ack, 'Failed to acknowledge n1')
+  assert.ok(slow.server < 1700, 'server() took ' + slow.server)
+  assert.deepEqual(feedKeys(slow), ['Bearer hub-key'])
+  assert.equal(slow.ack, 'Acknowledged n1')
+})

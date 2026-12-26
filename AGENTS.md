@@ -66,12 +66,21 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   is retried with backoff (`retryDelayMs`: quick first, at most hourly) until it succeeds once, then
   stops. Reason: idle clients flooded LiteLLM spend logs with `list_mcp_tools` rows and Traefik with
   403s. Do not add periodic polling back without the gateway load in mind. Notifications are separate.
+  Management follows the same rule: `runManagement` retries until the first successful check-in. A retry
+  must never apply work twice; the Hub gives policies a new ID on every sync, so `Run.handled`
+  recognizes them by content. 401/403, `not advertised` and `management:false` end the retries.
 - **MCP success is checked through the host's MCP status**, and a failed connection is reconnected
   (V2: reload disabled then enabled; V1: disconnect/connect). Registration alone is not success.
 - **Never break the host or other features**: notifications, skills, MCP and metadata are isolated
   in their own try/catch and each records `ok` / `skipped:<reason>` / `failed:<error>`.
 - **Preserve user data**: a developer-owned `fleet-litellm` entry is kept; `mcp:false`,
   `skills:false`, `modelMetadata:false` opt out; saved config files are never rewritten.
+- **Keys**: use `providerKey` (V2) and `resolveApiKey` (V1). Only the selected provider's key may go to the
+  Hub. OpenCode 2.6.6 leaves `integrationID` empty for config-defined providers, so `providerKey` falls
+  back to the provider ID. A saved credential wins over a key in the config, as in OpenCode itself.
+- **Management state** is one file per Hub and key. A rotated key gets a new device ID (the Hub binds IDs
+  to the key) and inherits only the ownership map for the same file and Hub.
+- **V1 startup** awaits the plugin: notifications get 1 s (then connect in the background), `model/info` 2 s.
 - **Secrets**: the LiteLLM key is never sent to skill sources (archives/git) and never logged.
   `health.ts` masks known secrets; keep using it for anything written to disk or printed.
 - **Skills Git sources use a batched sparse checkout.** A plain partial clone fetches each file
