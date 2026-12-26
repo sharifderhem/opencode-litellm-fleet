@@ -1,7 +1,6 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readFile, writeFile } from "node:fs/promises"
-import { createComponent } from "solid-js"
 import type { TuiPluginModule, TuiPluginApi } from "@opencode-ai/plugin/tui"
 
 // TUI half of opencode-fleet-notify: shows first-seen fleet notifications as
@@ -62,11 +61,12 @@ async function readPendingDialogs(): Promise<DialogItem[]> {
 
 async function showNext(api: TuiPluginApi, item: DialogItem, onDone: (acked: boolean) => void) {
   // One dialog at a time; onDone(true) means the user pressed confirm.
+  // The host's dialog functions create the component themselves, so no copy of solid-js is needed here.
   const title = `${item.title}${item.requires_ack ? " — acknowledgement required" : ""}`
   if (item.requires_ack) {
     api.ui.dialog.replace(
       () =>
-        createComponent(api.ui.DialogConfirm, {
+        api.ui.DialogConfirm({
           title,
           message: item.body,
           onConfirm: () => {
@@ -83,7 +83,7 @@ async function showNext(api: TuiPluginApi, item: DialogItem, onDone: (acked: boo
   } else {
     api.ui.dialog.replace(
       () =>
-        createComponent(api.ui.DialogAlert, {
+        api.ui.DialogAlert({
           title,
           message: item.body,
           onConfirm: () => {

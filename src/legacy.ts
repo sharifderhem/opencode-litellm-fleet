@@ -1,8 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readFile, writeFile, mkdir } from "node:fs/promises"
-import type { Hooks, Plugin } from "@opencode-ai/plugin"
-import { tool } from "@opencode-ai/plugin"
+import type { Hooks, Plugin, ToolDefinition } from "@opencode-ai/plugin"
 
 import { selectProvider, type ProviderCandidate } from "./gateway.js"
 import { errorText, health, PACKAGE_NAME, VERSION } from "./health.js"
@@ -237,12 +236,15 @@ function nextDelay(failures: number): number {
   return backoff * (1 + (Math.random() * 2 - 1) * POLL_JITTER)
 }
 
-const ackTool = (acknowledge: (id: string) => Promise<boolean>) => tool({
+const ackTool = (acknowledge: (id: string) => Promise<boolean>): ToolDefinition => ({
   description: "Acknowledge a fleet notification by id so it stops re-appearing",
   args: {
-    id: tool.schema.string().describe("The notification id to acknowledge"),
+    // OpenCode 1 (checked in 1.18.29 and 1.19.6) accepts plain JSON Schema here, which avoids shipping zod.
+    id: { type: "string", description: "The notification id to acknowledge" } as never,
   },
   async execute(args) {
+    // JSON Schema arguments are not validated by the host.
+    if (typeof args.id !== "string" || !args.id) return "Failed to acknowledge: an id is required"
     const ok = await acknowledge(args.id)
     return ok ? `Acknowledged ${args.id}` : `Failed to acknowledge ${args.id}`
   },

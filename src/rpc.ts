@@ -1,8 +1,8 @@
-import { Rpc } from "@opencode/plugin/rpc"
+import type { Rpc } from "@opencode/plugin/rpc"
 
 const id = { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } as const
 
-export const Fleet = Rpc.define({
+export const Fleet = {
   id: "fleet-notify",
   methods: {
     list: { input: { type: "null" }, output: { type: "array", items: { type: "object" } } },
@@ -11,4 +11,4 @@ export const Fleet = Rpc.define({
     acknowledge: { input: id, output: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } },
   },
   events: {},
-})
+} as const satisfies Rpc.Definition

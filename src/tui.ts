@@ -1,9 +1,9 @@
-import { Plugin } from "@opencode/plugin/tui"
+import type { Plugin } from "@opencode/plugin/tui"
 import type { TuiPluginModule } from "@opencode-ai/plugin/tui"
 import { Fleet } from "./rpc.js"
 import { active, notices, type Notice } from "./notifications.js"
 
-const definition = Plugin.define({
+const definition: Plugin.Definition = {
   id: "opencode-fleet-notify",
   setup(ctx) {
     const fleet = ctx.client.rpc(Fleet)
@@ -93,9 +93,9 @@ const definition = Plugin.define({
       if (ownedDialog) ctx.ui.dialog.clear()
     }
   },
-})
+}
 
-// Load the V1 UI only when a V1 host invokes it. V2 does not use Solid.
+// Load the V1 UI only when a V1 host invokes it.
 const tui: TuiPluginModule["tui"] = async (...args) => {
   const { default: legacy } = await import("./legacy-tui.js")
   return legacy.tui!(...args)

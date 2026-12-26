@@ -1,6 +1,6 @@
 import { runManagement } from "./management/index.js"
 import { createHash } from "node:crypto"
-import { Plugin } from "@opencode/plugin"
+import type { Plugin } from "@opencode/plugin"
 import { FleetNotify } from "./legacy.js"
 import { resolveConfig, startupDiscovery } from "./config.js"
 import { createNotifications, message, restore } from "./notifications.js"
@@ -14,7 +14,8 @@ const hostVersion = (ctx: any): string | undefined => {
   return undefined
 }
 
-const definition = Plugin.define({
+// A plain object: importing OpenCode's own packages at run time would add hundreds of MB to every install.
+const definition: Plugin.Plugin = {
   id: "opencode-fleet-notify",
   setup(ctx) {
     const discover = startupDiscovery()
@@ -164,7 +165,7 @@ const definition = Plugin.define({
       for (const dispose of disposers.splice(0)) await dispose().catch(() => {})
     }
   },
-})
+}
 
 // Official compatibility shape: V1 >=1.18.29 calls server(), V2 calls setup().
 export default { ...definition, server: withLegacyFeatures(FleetNotify) }

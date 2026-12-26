@@ -89,7 +89,9 @@ async function boot() {
   const host = await until(() => logs.slice(offset).match(/server listening on (http:\/\/[^\s]+)/)?.[1], 'startup')
   const password = legacy ? 'fixture-password' : await until(() => logs.slice(offset).match(/server password ([^\s]+)/)?.[1] ?? 'fixture-password', 'password')
   const prefix = legacy ? '' : '/api'
-  api = async (path, body) => {    const response = await fetch(host + prefix + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'Content-Type': 'application/json', 'x-opencode-directory': project }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) })
+  // On a fresh profile OpenCode 1 first installs its own plugin SDK, which can take over a minute.
+  api = async (path, body) => {
+    const response = await fetch(host + prefix + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'Content-Type': 'application/json', 'x-opencode-directory': project }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(legacy ? 180000 : 30000) })
     if (!response.ok) throw new Error(`${path}: ${response.status}: ${await response.text()}`)
     return response.json()
   }
