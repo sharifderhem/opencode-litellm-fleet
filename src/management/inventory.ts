@@ -80,6 +80,20 @@ export async function inventory(config: Config, directory: string) {
   }
 }
 
+const bounded = <T>(read: () => Promise<T>) =>
+  Promise.race([
+    read().catch(() => undefined),
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500).unref?.()),
+  ])
+
+export const mcpConnections = (ctx: import('@opencode/plugin').Plugin.Context) =>
+  bounded(async () =>
+    (await ctx.mcp.list()).data
+      .filter((m) => identifier(m.name))
+      .map((m) => ({ name: m.name, status: m.status.status }))
+      .slice(0, 128),
+  )
+
 // Runtime state is distinct from desired config. Never forward raw errors or local paths.
 export async function runtimeInventory(ctx: import('@opencode/plugin').Plugin.Context) {
   const plugins = async () =>
@@ -97,24 +111,14 @@ export async function runtimeInventory(ctx: import('@opencode/plugin').Plugin.Co
         ]
       })
       .slice(0, 128)
-  const connections = async () =>
-    (await ctx.mcp.list()).data
-      .filter((m) => identifier(m.name))
-      .map((m) => ({ name: m.name, status: m.status.status }))
-      .slice(0, 128)
   const skills = async () =>
     (await ctx.skill.list()).data
       .map((s) => s.id)
       .filter(identifier)
       .slice(0, 128)
-  const bounded = <T>(read: () => Promise<T>) =>
-    Promise.race([
-      read().catch(() => undefined),
-      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500).unref?.()),
-    ])
   const [loaded_plugins, connections_mcp, available_skills] = await Promise.all([
     bounded(plugins),
-    bounded(connections),
+    mcpConnections(ctx),
     bounded(skills),
   ])
   return { loaded_plugins, connections_mcp, available_skills }

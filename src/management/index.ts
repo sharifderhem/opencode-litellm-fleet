@@ -7,10 +7,11 @@ import { locateCacheEntry } from '../refresh.js'
 import { providerKey } from '../config.js'
 import { missingKey, retryDelayMs } from '../gateway.js'
 import { FLEET_NAME, LEGACY_NAME, PACKAGE_NAME, health, stateDir, type FeatureStatus } from '../health.js'
+import { MCP_NAME } from '../mcp.js'
 import { plan } from './actions.js'
 import { client, ManagementError } from './client.js'
 import { atomic, parseConfig, renamedFleet, resolveUserConfig } from './config.js'
-import { inventory, runtimeInventory } from './inventory.js'
+import { inventory, mcpConnections, runtimeInventory } from './inventory.js'
 import type { Result, State, Work } from './types.js'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -70,7 +71,7 @@ async function ownershipOf(root: string, hub: string, target: string): Promise<S
 
 // One startup and its retries. `handled` keeps a retry from applying work twice, for example when only the
 // report was lost. The Hub gives a recurring policy a new ID on every sync, so that is recognized by content.
-type Run = { attempt: number; started: number; handled: Map<string, Result> }
+type Run = { attempt: number; started: number; handled: Map<string, Result>; followUp?: () => Promise<void> }
 const singleRun = (): Run => ({ attempt: 0, started: Infinity, handled: new Map() })
 // Two project directories in one host start two runs. The one that waited for the other has nothing left to do.
 const checkedIn = new Map<string, number>()
@@ -106,6 +107,7 @@ async function manage(
     await mkdir(lock)
   }
   try {
+    run.followUp = undefined
     if ((checkedIn.get(path) ?? 0) > run.started) return finish('ok', 'checked in from another project directory')
     const resolveSource = () =>
       resolveUserConfig(ctx.location, origin, String(ctx.options?.provider ?? 'litellm'))
@@ -153,7 +155,7 @@ async function manage(
         await save(state)
       }
     }
-    const runtime = await runtimeInventory(ctx)
+    let runtime = await runtimeInventory(ctx)
     const payload = async () => ({
       device_id: state.device,
       inventory: {
@@ -173,6 +175,15 @@ async function manage(
       },
     })
     const actions = await api.sync(await payload())
+    // Check-in usually runs before MCP servers have connected. Report their settled state once.
+    run.followUp = async () => {
+      const connections_mcp = await settledConnections(ctx, signal)
+      if (!connections_mcp || sameConnections(connections_mcp, runtime.connections_mcp)) return
+      runtime = { ...(await runtimeInventory(ctx)), connections_mcp }
+      if (config) text = (await resolveSource())?.file?.text ?? text
+      signal.throwIfAborted()
+      await api.report({ ...(await payload()), results: [] })
+    }
     // Recognize work per device and file: the key or the user's configuration may change between attempts.
     const handledKey = ({ id, operation, recurring }: Work) =>
       [state.device, state.target, recurring ? JSON.stringify(operation) : id].join()
@@ -275,6 +286,29 @@ async function manage(
   }
 }
 
+const SETTLE_LIMIT_MS = 60_000
+const SETTLE_CHECK_MS = 2_000
+
+// Reads the host's own status, never the network. Fleet's gateway entry is added and, after a failure,
+// reconnected during startup, so its absence or failure counts as final only at the time limit.
+async function settledConnections(ctx: import('@opencode/plugin').Plugin.Context, signal: AbortSignal) {
+  if (typeof ctx.mcp?.list !== 'function') return
+  for (const end = performance.now() + SETTLE_LIMIT_MS; ; ) {
+    const servers = await mcpConnections(ctx)
+    const gateway = servers?.find((server) => server.name === MCP_NAME)
+    const ready = gateway ? gateway.status !== 'failed' : ctx.options?.mcp === false
+    if (servers && ready && servers.every((server) => server.status !== 'pending')) return servers
+    if (performance.now() >= end) return servers
+    await delay(SETTLE_CHECK_MS, undefined, { signal, ref: false })
+  }
+}
+
+type Connections = Awaited<ReturnType<typeof mcpConnections>>
+function sameConnections(a: Connections, b: Connections) {
+  const key = (list: Connections) => list?.map((server) => server.name + ' ' + server.status).sort().join()
+  return key(a) === key(b)
+}
+
 // One check-in attempt. Resolves to true when nothing is left to do in this process.
 export async function startManagement(
   ctx: import('@opencode/plugin').Plugin.Context,
@@ -326,7 +360,13 @@ export async function runManagement(
   const run = { ...singleRun(), started: performance.now() }
   for (; !signal.aborted; run.attempt++) {
     try {
-      if (await startManagement(ctx, discover, signal, run)) return
+      if (await startManagement(ctx, discover, signal, run)) {
+        // Best effort and never retried: the check-in itself already succeeded.
+        await run.followUp?.().catch(() => {
+          if (!signal.aborted) health.log('info', 'MCP status update was not delivered to the Hub.')
+        })
+        return
+      }
     } catch (error) {
       if (signal.aborted) return
       // The Hub answered: this key is not accepted, or management is off.

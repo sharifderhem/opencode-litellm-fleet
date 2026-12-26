@@ -189,6 +189,76 @@ test('discovery and sync outages are retried until the first successful check-in
   assert.equal(status().status, 'ok')
 })
 
+const server = (name, status) => ({ name, status: { status } })
+test('MCP states that settle after check-in are reported exactly once', async (t) => {
+  const m = await managed(t)
+  let servers = [server('jira', 'pending')]
+  m.ctx.mcp = { list: async () => ({ data: servers }) }
+  m.hub.actions = () => [work({ kind: 'plugin', name: 'extra', value: '1.0.0' })]
+  const { done } = m.start()
+  await until(() => status()?.status === 'ok')
+  assert.equal(m.count('report'), 1)
+  // Still connecting: nothing is sent yet.
+  servers = [server('jira', 'connected'), server('fleet-litellm', 'pending')]
+  await pause(2300)
+  assert.equal(m.count('report'), 1)
+  servers = [server('jira', 'needs_auth'), server('fleet-litellm', 'connected')]
+  await done
+  const { device_id, inventory, results } = m.last('report')
+  assert.deepEqual(results, [])
+  assert.equal(device_id, m.last('sync').device_id)
+  assert.equal(inventory.config_access, 'standard')
+  assert.ok(inventory.config.plugins.includes('extra@1.0.0'))
+  assert.deepEqual(inventory.connections_mcp, [
+    { name: 'jira', status: 'needs_auth' }, { name: 'fleet-litellm', status: 'connected' },
+  ])
+  assert.deepEqual([m.count('sync'), m.count('report')], [1, 2])
+})
+
+test('an MCP update is skipped when nothing changed and never retried when refused', async (t) => {
+  const same = await managed(t)
+  same.ctx.mcp = { list: async () => ({ data: [server('fleet-litellm', 'connected')] }) }
+  await same.start().done
+  assert.deepEqual([same.count('sync'), same.count('report')], [1, 0])
+  t.mock.restoreAll()
+
+  const refused = await managed(t)
+  let servers = []
+  refused.ctx.mcp = { list: async () => ({ data: servers }) }
+  refused.hub.status.report = 422
+  const { done } = refused.start()
+  await until(() => status()?.status === 'ok')
+  servers = [server('fleet-litellm', 'connected')]
+  await done
+  assert.equal(status().status, 'ok')
+  assert.deepEqual([refused.count('sync'), refused.count('report')], [1, 1])
+})
+
+test('a gateway that stays down is reported as failed at the time limit; closing early sends nothing', async (t) => {
+  const down = await managed(t)
+  let servers = []
+  down.ctx.mcp = { list: async () => ({ data: servers }) }
+  const { done } = down.start()
+  await until(() => status()?.status === 'ok')
+  servers = [server('fleet-litellm', 'failed')]
+  await pause(2300)
+  assert.equal(down.count('report'), 0)
+  const now = performance.now.bind(performance)
+  t.mock.method(performance, 'now', () => now() + 60_000)
+  await done
+  assert.deepEqual(down.last('report').inventory.connections_mcp, [{ name: 'fleet-litellm', status: 'failed' }])
+  t.mock.restoreAll()
+
+  const closed = await managed(t)
+  closed.ctx.mcp = { list: async () => ({ data: [] }) }
+  const run = closed.start()
+  await until(() => status()?.status === 'ok')
+  const started = Date.now()
+  await run.stop()
+  assert.ok(Date.now() - started < 500)
+  assert.equal(closed.count('report'), 0)
+})
+
 test('a rejected key, an unadvertised Hub, an opt-out and disposal all end the retries', async (t) => {
   for (const code of [401, 403]) {
     const m = await managed(t)
