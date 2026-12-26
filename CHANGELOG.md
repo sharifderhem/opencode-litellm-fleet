@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 - Install about 2 MB instead of 463 MB. OpenCode's own packages, `solid-js` and
   `zod` are no longer runtime dependencies, so the first start takes seconds.
