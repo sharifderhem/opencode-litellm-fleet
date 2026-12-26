@@ -94,6 +94,13 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 - **Feed forward-compat**: the plugin ignores feed item types other than `notification`. Any new
   item type (for example a command) must be a deliberate, allowlisted feature, never remote code.
 
+- **Keep the install small.** `@opencode/plugin` and `@opencode-ai/plugin` are types only: use `import type`.
+  Importing them at run time (even for the identity helpers `define()` and `tool()`) pulls in about 460 MB. Only
+  `fflate` and `jsonc-parser` ship. V1 tool arguments are plain JSON Schema (accepted by 1.18.29 and 1.19.6).
+  The TUI entry must not import `solid-js` or `@opentui/*`: a second copy breaks the host's UI.
+- **One MCP follow-up report.** Check-in runs before MCP connects, so `run.followUp` sends one `report` with empty
+  `results` once the host's MCP status settles (60 s limit), only if it changed. It is best effort, never retried.
+
 ## Gotchas
 
 - **Compiled JS must ship.** `dist/` is gitignored but published (`prepack` runs the build). OpenCode
@@ -114,6 +121,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   `provider`, or match the plugin `url` origin. Otherwise MCP/skills are skipped (visible in `/fleet-doctor`).
 - **No toast path on desktop/web** (OpenCode issue #50984). Notifications there are limited; the log
   and `/fleet-doctor` still work.
+- **V2 synthetic messages** queued with `resume: false` are visible in the terminal only with a `description`.
 - **V1 `/fleet-doctor`** is a config command that asks the model to read a report file, so it costs a
   model turn. V2 posts the report without a model call.
 - **State paths**: logs and doctor report use `$XDG_STATE_HOME` (Windows `%LOCALAPPDATA%`); the V1
@@ -124,7 +132,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   Not tested on Node below 20.3.
 - Real-host checks need `OPENCODE_BINARY=/path/to/opencode`. `verify-features-host.mjs` needs `openssl`
   and takes about a minute (it waits to prove nothing re-syncs). `--legacy` runs need an OpenCode 1.x binary
-  (none was available when 0.8/0.9 were built, so V1 is covered by mocks only).
+  (`npm pack opencode-linux-x64@1.19.6`); allow a few minutes, V1 installs its own SDK on a fresh profile.
 - Windows and macOS are **untested**.
 
 ## Commands

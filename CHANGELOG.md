@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Install about 2 MB instead of 463 MB. OpenCode's own packages, `solid-js` and
+  `zod` are no longer runtime dependencies, so the first start takes seconds.
+- Fleet Management: send one more inventory after startup when MCP servers have
+  settled (at most about a minute later), so the Hub sees `fleet-litellm` and final
+  states. Nothing is sent if nothing changed, and it is never retried.
+- `/fleet-doctor` and `/fleet-ack` show their result in the OpenCode 2 terminal
+  right away. OpenCode 2.6.6 displayed nothing.
+- OpenCode 1: confirming a notice in its dialog reliably records the acknowledgment.
+- README: one-command install, key setup per system and how to check it worked.
+
 ## 0.12.1
 
 - Fix OpenCode 2 disabling Fleet shortly after startup when the gateway reports

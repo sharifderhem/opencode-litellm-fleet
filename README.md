@@ -17,29 +17,57 @@ The first three features work independently with LiteLLM. A plain LiteLLM proxy 
 
 ## Install
 
-Configure your LiteLLM provider in OpenCode first. The plugin uses its existing base URL and key. Keep the key in your provider's credential store.
+You need OpenCode 2, your Hub's base URL and your personal key. The steps are the same on Windows, macOS and Linux.
 
-For **OpenCode 2**, add this entry to the `plugins` array in your user configuration, typically `~/.config/opencode/opencode.json` or `opencode.jsonc`. Keep your other entries.
+**1. Set your key** in the `AI_HUB_API_KEY` environment variable, then open a new terminal.
+
+| System | Command |
+| --- | --- |
+| Windows | `setx AI_HUB_API_KEY "your-key"` |
+| macOS | `echo 'export AI_HUB_API_KEY="your-key"' >> ~/.zshrc` |
+| Linux | `echo 'export AI_HUB_API_KEY="your-key"' >> ~/.bashrc` |
+
+**2. Add the provider** to `~/.config/opencode/opencode.json` (on Windows `%USERPROFILE%\.config\opencode\opencode.json`). Skip this if you already have a `litellm` provider. Replace the URL and model with the ones your admin gave you.
 
 ```json
 {
-  "plugins": [
-    {
-      "package": "opencode-litellm-fleet@latest",
-      "options": { "provider": "litellm" }
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "name": "AI Hub",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://hub.example.com/api",
+        "apiKey": "{env:AI_HUB_API_KEY}"
+      },
+      "models": { "your-model": { "name": "Your model" } }
     }
-  ]
+  }
 }
 ```
 
-If your provider ID is `company-gateway`, use that name in `options.provider`. A base URL of `https://gateway.example.com/api/v1` resolves to `https://gateway.example.com/api/mcp` for MCP. The plugin preserves the proxy prefix.
+**3. Install the plugin.** It downloads about 2 MB and adds itself to the same file.
 
-Fully close and reopen OpenCode. For desktop, web or a long-running `opencode serve` instance, restart the process that hosts the plugin. In OpenCode, run `/fleet-doctor` to check the loaded package, version and status of each feature. Run `opencode mcp list` in a terminal to check the gateway connection.
+```sh
+opencode plugin add opencode-litellm-fleet@latest
+```
+
+**4. Restart OpenCode.** Close it, run `opencode service stop` so that the background server picks up the key, and open it again.
+
+**5. Check that it worked.** Run `/fleet-doctor` in OpenCode: `skills`, `mcp` and `modelMetadata` should say `ok`. `management` is `ok` only when your Hub uses Fleet Management. In a terminal, `opencode mcp list` should show `fleet-litellm  connected`. The first run can print an empty list while OpenCode is starting, so run it again.
+
+If your provider has another ID, such as `company-gateway`, replace the plugin entry with one that names it:
+
+```json
+"plugins": [
+  { "package": "opencode-litellm-fleet@latest", "options": { "provider": "company-gateway" } }
+]
+```
 
 <details>
 <summary>OpenCode 1.18.29+ compatibility</summary>
 
-Use the singular `plugin` array and tuple options. OpenCode 1 supports the LiteLLM features. Device management and automatic package migration require OpenCode 2.
+Use the singular `plugin` array and tuple options. OpenCode 1 supports the LiteLLM features. Device management and automatic package migration require OpenCode 2. On its first start with any plugin, OpenCode 1 also installs its own plugin SDK, which can take a minute.
 
 ```json
 {
@@ -55,12 +83,12 @@ Fleet Management is off by default on the Hub. Enable it only for a trusted admi
 
 ### Roll out a change
 
-1. Enable Fleet Management on the Hub. At startup, the plugin looks for `"management": "v1"` at the HTTPS provider origin's `/.well-known/fleet-notify` endpoint. It checks the provider against user settings and authenticates with the existing provider key.
-2. Open Fleet Management in AI Hub. Search for a developer and check the device's last check-in, plugin version and configuration access. Select one device for a trial or choose a group.
+1. Turn on Fleet Management in the AI Hub app: tap the person icon to open **Your account** and use the **Fleet Management** switch. At startup, the plugin looks for `"management": "v1"` at the HTTPS provider origin's `/.well-known/fleet-notify` endpoint. It checks the provider against user settings and authenticates with the existing provider key.
+2. Open **Manage > Fleet Management**. Search for a developer and check the device's last check-in, plugin version and configuration access. Select one device for a trial or choose a group.
 3. Choose an action, such as installing an npm plugin at an exact version, adding an HTTPS MCP server, or setting the default model, small model, default agent or OpenCode auto-update preference. Review the targets and changes before submitting.
 4. On the next OpenCode startup, the device checks for work, applies supported changes and reports the result. A saved plugin entry takes effect when OpenCode next loads the configuration. Check runtime inventory to confirm the package loaded.
 
-Management checks run at startup. If the provider, its key or the Hub is not ready yet, the plugin retries with increasing delays (at most hourly) until the first successful check-in, then stops. It does not retry when the Hub rejects the key, does not offer management, or management is disabled locally. Opening another session in an existing server does not trigger a check. Actions are restricted to supported settings. Arbitrary shell commands, Git packages, local package paths and floating versions are excluded from managed installations.
+Management checks run at startup. If the provider, its key or the Hub is not ready yet, the plugin retries with increasing delays (at most hourly) until the first successful check-in, then stops. Once MCP servers have connected, or after about a minute, it sends one more status update if their state changed. It does not retry when the Hub rejects the key, does not offer management, or management is disabled locally. Opening another session in an existing server does not trigger a check. Actions are restricted to supported settings. Arbitrary shell commands, Git packages, local package paths and floating versions are excluded from managed installations.
 
 ### How settings are protected
 
@@ -122,7 +150,7 @@ The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify
 
 | Symptom | What to check |
 | --- | --- |
-| Device missing from Fleet | Fully restart the host. Run `/fleet-doctor` and check the loaded package, v2 mode and management line. Verify the Fleet entry and HTTPS provider are in user settings. |
+| Device missing from Fleet | Restart OpenCode as in [Install](#install). Run `/fleet-doctor` and check the loaded package, v2 mode and management line. Verify the Fleet entry and HTTPS provider are in user settings. |
 | Provider found but no key yet | OpenCode is still loading or the provider was never connected. The plugin keeps retrying. |
 | No provider key | Connect the provider in OpenCode or set its key. If the key comes from an environment variable, check that OpenCode is started with it. |
 | Management: HTTP 401 or 403 | The Hub rejected the key or management is off. Fix access, then restart OpenCode. |
@@ -130,7 +158,7 @@ The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify
 | Inventory only | Check for multiple configuration files, inline settings, symbolic or hard links and file permissions. |
 | Hub shows a conflict | Look for `Fleet did not apply` in `fleet-notify.log`. |
 | Plugin still on an old version | On OpenCode 2, run `opencode plugin update opencode-litellm-fleet` using the name currently in your config, then restart the host. |
-| MCP tools missing | Check `opencode mcp list` and the permissions assigned to the developer's key. |
+| MCP tools missing | Run `opencode mcp list` twice (the first can be empty) and check the permissions assigned to the developer's key. |
 
 Logs retain the original directory for compatibility. Look for `fleet-notify.log` under `~/.local/state/opencode-fleet-notify` or `%LOCALAPPDATA%\opencode-fleet-notify` on Windows. An explicit `XDG_STATE_HOME` replaces the default state root. Share only the relevant status line and versions. Keep keys, raw configuration and backups private.
 
