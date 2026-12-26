@@ -10,7 +10,7 @@ import { FLEET_NAME, LEGACY_NAME, PACKAGE_NAME, health, stateDir, type FeatureSt
 import { MCP_NAME } from '../mcp.js'
 import { plan } from './actions.js'
 import { client, ManagementError } from './client.js'
-import { atomic, parseConfig, renamedFleet, resolveUserConfig } from './config.js'
+import { atomic, fleetFile, parseConfig, renamedFleet, resolveUserConfig } from './config.js'
 import { inventory, mcpConnections, runtimeInventory } from './inventory.js'
 import type { Result, State, Work } from './types.js'
 
@@ -254,15 +254,18 @@ async function manage(
     // package can migrate. Neither the server nor a project chooses the destination.
     if (migrate && !writeFailed && PACKAGE_NAME === LEGACY_NAME && eligibleForRename(ctx.options ?? {})) {
       try {
-        const updated = renamedFleet(text)
+        // The entry may be in a file that policies never edit. Only this exact name is replaced there.
+        const listed = fleetFile((await resolveSource())?.docs ?? [])
+        const updated = listed && renamedFleet(listed.text)
         if (updated && (await replacementAvailable())) {
           const current = await resolveSource()
-          if (current?.file?.path !== config.path || current.file.text !== text) throw Error()
+          const latest = fleetFile(current?.docs ?? [])
+          if (!current?.file || latest?.path !== listed.path || latest.text !== listed.text) throw Error()
           signal.throwIfAborted()
           const backup = state.backup
-          const before = backup?.after === text ? renamedFleet(backup.before) : undefined
-          await atomic(path + '.backup', text)
-          await atomic(config.path, updated, text)
+          const before = listed.path === config.path && backup?.after === listed.text ? renamedFleet(backup.before) : undefined
+          await atomic(path + '.backup', listed.text)
+          await atomic(listed.path, updated, listed.text)
           if (backup && before) {
             state.backup = { ...backup, before, after: updated }
             await save(state)

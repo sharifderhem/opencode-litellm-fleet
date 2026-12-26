@@ -12,6 +12,7 @@ import {
   globalDirectory,
   loadConfig,
   parseConfig,
+  fleetFile,
   renamedFleet,
   trusted,
   userPaths,
@@ -522,4 +523,14 @@ test('migration defers if the new package or tarball is unavailable and never fo
   assert.equal(await replacementAvailable(), false)
   available = true
   assert.equal(await replacementAvailable(), true)
+})
+
+test('the Fleet entry is found in whichever single user file holds it', () => {
+  const doc = (plugins, linked = false) => ({ data: { plugins }, linked })
+  const old = doc(['x@1.0.0', { package: 'opencode-fleet-notify@latest' }])
+  assert.equal(fleetFile([old, doc([])]), old)
+  assert.equal(fleetFile([doc([]), old]), old)
+  assert.equal(fleetFile([old, doc(['opencode-litellm-fleet@latest'])]), undefined)
+  assert.equal(fleetFile([doc(['opencode-fleet-notify@latest'], true), doc([])]), undefined)
+  assert.equal(fleetFile([doc(['opencode-fleet-notify-extra@latest'])]), undefined)
 })

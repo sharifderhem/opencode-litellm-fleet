@@ -114,6 +114,8 @@ Already using `opencode-fleet-notify@latest`? **Keep one Fleet entry.** Eligible
 2. After a successful check-in, the transition release checks that the Hub advertises `"fleet_package": "opencode-litellm-fleet"` and the new release is available from npm. It backs up the file and changes only the package string.
 3. Restart OpenCode to load `opencode-litellm-fleet@latest`. Verify the name with `/fleet-doctor`. Your plugin options, device identity and local state stay in place.
 
+With several user files, Fleet replaces only this name in the one file that lists it.
+
 Pinned versions, local paths, duplicate entries, update opt-outs, unmanaged devices and inventory-only configurations are left alone. For a manual migration, replace the old package string in the existing entry with `opencode-litellm-fleet@latest` or a published exact version. Retain the options. To revert, pin `opencode-fleet-notify@0.11.0`.
 
 ## Options and updates

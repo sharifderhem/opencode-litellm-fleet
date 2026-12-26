@@ -169,8 +169,9 @@ export async function resolveUserConfig(location: Location, origin: string, sele
   return {
     mode,
     file: writable ? file : undefined,
-    // The files that load before the edited one. Fleet reads but never changes them.
+    // The files that load before the edited one. Policies never change them.
     others: docs.slice(0, -1).map((d) => d.data),
+    docs,
     snapshot: inline && layers.length > 1 ? [{}] : layers,
   }
 }
@@ -271,6 +272,17 @@ export function removeEntry(text: string, path: (string | number)[]) {
 }
 
 // Change exactly one package token. Never rewrite comments, option values, or other plugins.
+/** The only user file that lists Fleet. Undefined when none or several do, or when it is a link. */
+export function fleetFile<T extends { data: Config; linked: boolean }>(docs: T[]): T | undefined {
+  const listed = docs.filter(({ data }) =>
+    [data.plugin, data.plugins]
+      .flatMap((list) => (Array.isArray(list) ? list : []))
+      .map((entry) => (Array.isArray(entry) ? entry[0] : (entry?.package ?? entry)))
+      .some((spec) => typeof spec === 'string' && /^(?:opencode-fleet-notify|opencode-litellm-fleet)(?:@|$)/.test(spec)),
+  )
+  return listed.length === 1 && !listed[0].linked ? listed[0] : undefined
+}
+
 export function renamedFleet(text: string): string | undefined {
   const data = parseConfig(text)
   if ('plugin' in data && 'plugins' in data) return

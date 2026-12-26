@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2
+
+- Installations under the old name `opencode-fleet-notify` also switch to
+  `opencode-litellm-fleet` when the entry is in a different user file from the one
+  Fleet manages. Every eligible device can now leave the old name.
+
 ## 0.13.1
 
 - Devices with several OpenCode user configuration files can be managed. Fleet reads

@@ -1,6 +1,6 @@
 {
   "name": "opencode-litellm-fleet",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "OpenCode fleet management, notifications, LiteLLM skills, MCP gateway access and model metadata",
   "type": "module",
   "main": "dist/index.js",
