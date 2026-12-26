@@ -79,7 +79,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   lazily (about 25 s for 22 files) and used to time out. Keep it batched.
 - **Management never reports a change that has no effect.** A setting overridden elsewhere is a `conflict`
   with a logged reason. Recheck the precedence in `effective.ts` against the real binary when OpenCode
-  changes its config format.
+  changes its config format. Linked config files are inventory-only and are never written.
 - **Hub contract**: the Hub rejects unknown fields and values it does not know (HTTP 422 loses the whole
   check-in). Do not add fields to sync/report without a discovery flag from the Hub.
 - **Feed forward-compat**: the plugin ignores feed item types other than `notification`. Any new

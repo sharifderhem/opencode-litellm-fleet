@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { access, lstat, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { constants } from 'node:fs'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
@@ -48,14 +48,18 @@ export function parseConfig(text: string): Config {
 
 const filenames = ['opencode.json', 'opencode.jsonc']
 
-export async function loadFile(path: string) {
-  const stat = await lstat(path).catch((e) => {
+// Edits need a plain file. Callers that only read can opt in to links, which are then flagged.
+export async function loadFile(path: string, links = false) {
+  const entry = await lstat(path).catch((e) => {
     if (e.code !== 'ENOENT') throw e
   })
-  if (!stat) return
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) throw Error('Unsafe config')
+  if (!entry) return
+  const linked = entry.isSymbolicLink() || entry.nlink !== 1
+  if (linked && !links) throw Error('Unsafe config')
+  const info = linked ? await stat(path).catch(() => undefined) : entry
+  if (!info?.isFile() || info.size > 1024 * 1024) throw Error('Unsafe config')
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(path))
-  return { path, text, data: parseConfig(text) }
+  return { path, text, data: parseConfig(text), linked }
 }
 
 export async function loadConfig(dir: string) {
@@ -73,6 +77,28 @@ function within(root: string, path: string) {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
 }
 
+// A repository or package cache must never provide the settings that authorize management.
+function checkOverride(file: string, roots: (string | undefined)[], homes: string[]) {
+  if (
+    roots.some(
+      (root) =>
+        root &&
+        isAbsolute(root) &&
+        dirname(root) !== root &&
+        !homes.some((home) => relative(root, home) === '') &&
+        within(root, file),
+    )
+  )
+    throw Error('Project config override')
+  if (file.split(sep).some((part) => ['node_modules', '.cache'].includes(part.toLowerCase())))
+    throw Error('Package config override')
+}
+const projectRoots = (location: Location) => [
+  location.directory,
+  location.project?.directory,
+  location.project?.canonical,
+]
+
 // Mirror the user-level sources loaded by OpenCode 2. Never spawn a nested CLI or
 // search the repository/cache for matching filenames. An override must be absolute.
 export function userPaths(location: Location, home = homedir(), env = process.env) {
@@ -80,22 +106,7 @@ export function userPaths(location: Location, home = homedir(), env = process.en
   const add = (path: string, source: Source) => {
     if (!isAbsolute(path)) throw Error('Relative config override')
     const file = resolve(path)
-    if (source === 'custom') {
-      const roots = [location.directory, location.project?.directory, location.project?.canonical]
-      if (
-        roots.some(
-          (root) =>
-            root &&
-            isAbsolute(root) &&
-            dirname(root) !== root &&
-            relative(root, home) !== '' &&
-            within(root, file),
-        )
-      )
-        throw Error('Project config override')
-      if (file.split(sep).some((part) => ['node_modules', '.cache'].includes(part.toLowerCase())))
-        throw Error('Package config override')
-    }
+    if (source === 'custom') checkOverride(file, projectRoots(location), [home])
     paths.set(file, source)
   }
   const custom = env.OPENCODE_CONFIG_DIR
@@ -113,10 +124,22 @@ export type ConfigAccess = Source | 'multiple' | 'inline' | 'readonly'
 export async function resolveUserConfig(location: Location, origin: string, selected: string) {
   const sources = userPaths(location)
   const docs: Document[] = []
-  for (const path of sources.keys()) {
-    const file = await loadFile(path)
+  let linked = false
+  for (const [path, source] of sources) {
+    const file = await loadFile(path, true)
     if (!file) continue
-    if (relative(await realpath(path), path) !== '') throw Error('Unsafe config')
+    const target = await realpath(path)
+    if (file.linked || relative(target, path) !== '') {
+      linked = true
+      if (source === 'custom') {
+        const real = (dir?: string) => (dir ? realpath(dir).catch(() => dir) : undefined)
+        const roots = projectRoots(location)
+        checkOverride(target, [...roots, ...(await Promise.all(roots.map(real)))], [
+          homedir(),
+          (await real(homedir()))!,
+        ])
+      }
+    }
     docs.push(file)
   }
   const inline = process.env.OPENCODE_CONFIG_CONTENT
@@ -132,6 +155,8 @@ export async function resolveUserConfig(location: Location, origin: string, sele
   let mode: ConfigAccess
   if (inline) mode = 'inline'
   else if (docs.length !== 1) mode = 'multiple'
+  // Dotfile managers own the target of a link. Report it, but never write through or replace it.
+  else if (linked) mode = 'readonly'
   else {
     mode = sources.get(file.path)!
     try {

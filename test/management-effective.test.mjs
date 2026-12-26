@@ -3,10 +3,15 @@
 import './setup.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, writeFile, symlink, link, readlink, lstat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { plan } from '../src/management/actions.js'
 import { client } from '../src/management/client.js'
-import { parseConfig } from '../src/management/config.js'
+import { parseConfig, resolveUserConfig } from '../src/management/config.js'
 import { sanitized } from '../src/management/inventory.js'
+import { startManagement } from '../src/management/index.js'
 
 const url = 'https://tools.test/mcp'
 const plain = (value) => JSON.parse(JSON.stringify(value)) // Parsed JSONC has null prototypes.
@@ -202,4 +207,79 @@ test('a Hub that rejects model tags still receives the check-in', async (t) => {
   assert.equal(bodies.length, 1)
   t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 422 }))
   await assert.rejects(client('https://hub.test', 'f', new AbortController().signal).sync(payload), /HTTP 422/)
+})
+
+test('linked configuration checks in as read-only and is never written', async (t) => {
+  if (process.platform === 'win32') return t.skip('needs symlink privileges')
+  const home = await mkdtemp(join(tmpdir(), 'fleet-linked-'))
+  const old = process.env.XDG_CONFIG_HOME
+  t.after(() => {
+    process.env.XDG_CONFIG_HOME = old
+    delete process.env.OPENCODE_CONFIG
+  })
+  const text = JSON.stringify({
+    plugins: ['opencode-litellm-fleet@latest'],
+    providers: { litellm: { settings: { baseURL: 'https://hub.test/api' } } },
+  })
+  const dotfiles = join(home, 'dotfiles')
+  const target = join(dotfiles, 'opencode.json')
+  const project = join(home, 'repo')
+  for (const dir of [dotfiles, project]) await mkdir(dir)
+  await writeFile(target, text)
+  const profile = async (name) => {
+    process.env.XDG_CONFIG_HOME = join(home, name)
+    await mkdir(process.env.XDG_CONFIG_HOME)
+    return join(process.env.XDG_CONFIG_HOME, 'opencode')
+  }
+  const resolve = () => resolveUserConfig({ directory: project }, 'https://hub.test', 'litellm')
+  const readonly = async () => {
+    const source = await resolve()
+    assert.equal(source.mode, 'readonly')
+    assert.equal(source.file, undefined)
+    assert.deepEqual(plain(source.snapshot), JSON.parse(text))
+  }
+  await symlink(dotfiles, await profile('linked-directory'))
+  await readonly()
+  const hard = await profile('hard')
+  await mkdir(hard)
+  await link(target, join(hard, 'opencode.json'))
+  await readonly()
+  const dir = await profile('linked-file')
+  await mkdir(dir)
+  const file = join(dir, 'opencode.json')
+  await symlink(target, file)
+  await readonly()
+
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push(url)
+    assert.equal(JSON.parse(init.body).inventory.config_access, 'readonly')
+    const operation = { kind: 'model', value: 'litellm/x', mode: 'force' }
+    return Response.json({ actions: [{ id: randomUUID(), recurring: false, operation }] })
+  })
+  const settings = { baseURL: 'https://hub.test/api', apiKey: 'fixture' }
+  const ctx = {
+    location: { directory: project },
+    provider: { list: async () => ({ data: [{ id: 'litellm', settings }] }) },
+  }
+  const signal = new AbortController().signal
+  await startManagement(ctx, async () => ({ management: 'v1' }), signal)
+  assert.equal(requests.length, 0) // An older Hub cannot represent this device.
+  await startManagement(ctx, async () => ({ management: 'v1', config_access: true }), signal)
+  assert.deepEqual(requests, ['https://hub.test/dashboard/api/fleet-management/sync'])
+  assert.equal(await readlink(file), target)
+  assert.equal(await readFile(target, 'utf8'), text)
+  assert.ok((await lstat(file)).isSymbolicLink())
+
+  // An explicit override cannot use a link to trust a file inside the project.
+  await profile('empty')
+  const custom = join(home, 'custom.json')
+  await writeFile(join(project, 'opencode.json'), text)
+  await symlink(join(project, 'opencode.json'), custom)
+  process.env.OPENCODE_CONFIG = custom
+  await assert.rejects(resolve(), /Project config override/)
+  const dangling = join(home, 'dangling.json')
+  await symlink(join(home, 'missing'), dangling)
+  process.env.OPENCODE_CONFIG = dangling
+  await assert.rejects(resolve(), /Unsafe config/)
 })
