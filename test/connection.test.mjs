@@ -239,3 +239,19 @@ test('two project directories starting together produce one check-in', async (t)
   assert.equal(m.count('sync'), 1)
   assert.equal(status().status, 'ok')
 })
+
+// ---- Local state ----
+test('unreadable management state is moved aside and the device checks in again', async (t) => {
+  const m = await managed(t)
+  await m.start().done
+  const [name] = (await readdir(m.states)).filter((f) => f.endsWith('.json'))
+  const first = m.last('sync').device_id
+  for (const broken of ['', '{"device":"' + first, 'null', '{"device":"' + first + '"}']) {
+    await writeFile(join(m.states, name), broken)
+    await m.start().done
+    assert.equal(status().status, 'ok')
+    assert.notEqual(m.last('sync').device_id, first)
+    assert.equal(await readFile(join(m.states, name + '.corrupt'), 'utf8'), broken)
+  }
+  assert.match(await readFile(join(stateDir(), 'fleet-notify.log'), 'utf8'), /Management state was unreadable/)
+})

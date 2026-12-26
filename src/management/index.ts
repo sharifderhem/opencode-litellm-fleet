@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rmdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, rename, rmdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { locateCacheEntry } from '../refresh.js'
@@ -14,16 +14,34 @@ import { inventory, runtimeInventory } from './inventory.js'
 import type { Result, State, Work } from './types.js'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+const isObject = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function parseState(text: string): State | undefined {
+  try {
+    const state = JSON.parse(text)
+    const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+    if (!uuid.test(state.device) || !isObject(state.owned) || !isObject(state.completed)) return
+    if (state.profiles !== undefined && !isObject(state.profiles)) return
+    return state
+  } catch {
+    return
+  }
+}
 
 async function loadState(path: string): Promise<State> {
-  try {
-    return JSON.parse(await readFile(path, 'utf8'))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    const state = { device: randomUUID(), owned: {}, completed: {} }
-    await atomic(path, JSON.stringify(state))
-    return state
+  const text = await readFile(path, 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  const saved = text === undefined ? undefined : parseState(text)
+  if (saved) return saved
+  if (text !== undefined) {
+    // An interrupted write (power loss, full disk) must not disable management forever.
+    await rename(path, path + '.corrupt')
+    health.log('warn', 'Management state was unreadable. It was moved aside; this device checks in with a new ID.')
   }
+  const state = { device: randomUUID(), owned: {}, completed: {} }
+  await atomic(path, JSON.stringify(state))
+  return state
 }
 
 // One startup and its retries. `handled` keeps a retry from applying work twice, for example when only the
