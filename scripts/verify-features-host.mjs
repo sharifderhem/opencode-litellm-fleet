@@ -52,7 +52,8 @@ const mock = createServer(async (req, res) => {
   }
   assert.equal(req.headers.authorization, 'Bearer fixture-key')
   res.setHeader('Content-Type', 'application/json')
-  if (req.url === '/gateway/model/info') { metadataReads++; return res.end(JSON.stringify({ data: [{ model_name: 'fixture-model', model_info: { input_cost_per_token: 0.000002, output_cost_per_token: 0.000006, cache_read_input_token_cost: 0.000001, cache_creation_input_token_cost: 0.000003, max_input_tokens: 128000, max_output_tokens: 4096 } }] })) }
+  // OpenCode 2.6.6 reads /v1/model/info itself and then hands plugins frozen cost entries.
+  if (req.url === '/gateway/model/info' || req.url === '/gateway/v1/model/info') { metadataReads++; return res.end(JSON.stringify({ data: [{ model_name: 'fixture-model', model_info: { input_cost_per_token: 0.000002, output_cost_per_token: 0.000006, cache_read_input_token_cost: 0.000001, cache_creation_input_token_cost: 0.000003, max_input_tokens: 128000, max_output_tokens: 4096 } }] })) }
   if (req.url === '/gateway/claude-code/plugins') { catalogReads++; return res.end(JSON.stringify({ plugins: [{ name: 'fixture', version, source: { source: 'archive', url: `https://127.0.0.1:${archive.address().port}/skill.zip` } }] })) }
   res.writeHead(404).end('{}')
 })

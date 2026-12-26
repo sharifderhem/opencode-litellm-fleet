@@ -89,18 +89,19 @@ export function modelMetadata(value: unknown): Map<string, ModelMetadata> {
 
 /** Patch only reported values; retain host/user values when LiteLLM says null. */
 export function enrichModel(model: any, info: ModelMetadata, v2: boolean): void {
-  if (info.context !== undefined) { model.limit.context = info.context; model.limit.input = info.context }
-  if (info.outputLimit !== undefined) model.limit.output = info.outputLimit
+  if (info.context !== undefined) model.limit = { ...model.limit, context: info.context, input: info.context }
+  if (info.outputLimit !== undefined) model.limit = { ...model.limit, output: info.outputLimit }
   const baseline = v2 ? model.cost.find((c: any) => !c.tier) : model.cost
   // Do not flatten context-tier pricing into one incorrect price.
   if (v2 ? model.cost.some((c: any) => c.tier) : model.cost.tiers?.length || model.cost.experimentalOver200K) return
   if (v2 && !baseline && (info.input === undefined || info.output === undefined || info.read === undefined || info.write === undefined)) return
-  const cost = baseline ?? { input: 0, output: 0, cache: { read: 0, write: 0 } }
+  // The host may pass frozen cost entries. Replace them instead of writing to them.
+  const cost = { ...(baseline ?? { input: 0, output: 0 }), cache: { read: 0, write: 0, ...baseline?.cache } }
   if (info.input !== undefined) cost.input = info.input
   if (info.output !== undefined) cost.output = info.output
   if (info.read !== undefined) cost.cache.read = info.read
   if (info.write !== undefined) cost.cache.write = info.write
-  if (v2 && !baseline) model.cost.push(cost)
+  model.cost = !v2 ? cost : baseline ? model.cost.map((c: any) => c === baseline ? cost : c) : [...model.cost, cost]
 }
 
 /** Skills, MCP and model metadata sync at startup only. Until a feature has succeeded once it is retried

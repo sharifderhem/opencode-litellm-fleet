@@ -56,7 +56,9 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
               if (!current) return
               for (const [id, model] of current.models) {
                 const metadata = snapshot.get(model.modelID) ?? snapshot.get(id)
-                if (metadata) editor.models.update(providerID, id, draft => enrichModel(draft, metadata, true))
+                if (!metadata) continue
+                // An error thrown from a transform makes OpenCode disable the whole plugin.
+                try { editor.models.update(providerID, id, draft => enrichModel(draft, metadata, true)) } catch (error) { health.log('warn', `model metadata not applied: ${errorText(error)}`) }
               }
             })
             dispose = () => registration.dispose()

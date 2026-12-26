@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1
+
+- Fix OpenCode 2 disabling Fleet shortly after startup when the gateway reports
+  model prices. The gateway MCP and `/fleet-doctor` disappeared while status still
+  said `ok`. Model metadata errors can no longer disable the plugin.
+
 ## 0.12.0
 
 - Apply MCP, update and small model changes where OpenCode 2 reads them

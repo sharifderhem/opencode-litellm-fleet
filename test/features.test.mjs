@@ -292,3 +292,11 @@ test('V2 preserves developer MCP collisions and honors opt-out', async () => {
   try { await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(disabled.servers.size, 0) }
   finally { await stopDisabled() }
 })
+
+test('model metadata replaces cost and limits the host has frozen', () => {
+  const cost = Object.freeze({ input: 1, output: 1, cache: Object.freeze({ read: 0.5, write: 0.5 }) })
+  const model = { limit: Object.freeze({ context: 1, output: 1 }), cost: Object.freeze([cost]) }
+  enrichModel(model, { input: 2, read: 0.2, context: 200, outputLimit: 20 }, true)
+  assert.deepEqual(model.cost, [{ input: 2, output: 1, cache: { read: 0.2, write: 0.5 } }])
+  assert.deepEqual(model.limit, { context: 200, input: 200, output: 20 })
+})
