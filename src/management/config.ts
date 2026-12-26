@@ -119,18 +119,17 @@ export function userPaths(location: Location, home = homedir(), env = process.en
   return paths
 }
 
-export type ConfigAccess = Source | 'multiple' | 'inline' | 'readonly'
+export type ConfigAccess = Source | 'inline' | 'readonly'
 
 export async function resolveUserConfig(location: Location, origin: string, selected: string) {
   const sources = userPaths(location)
-  const docs: Document[] = []
-  let linked = false
+  const docs: (Document & { linked: boolean })[] = []
   for (const [path, source] of sources) {
     const file = await loadFile(path, true)
     if (!file) continue
     const target = await realpath(path)
-    if (file.linked || relative(target, path) !== '') {
-      linked = true
+    const linked = file.linked || relative(target, path) !== ''
+    if (linked) {
       if (source === 'custom') {
         const real = (dir?: string) => (dir ? realpath(dir).catch(() => dir) : undefined)
         const roots = projectRoots(location)
@@ -140,7 +139,7 @@ export async function resolveUserConfig(location: Location, origin: string, sele
         ])
       }
     }
-    docs.push(file)
+    docs.push({ ...file, linked })
   }
   const inline = process.env.OPENCODE_CONFIG_CONTENT
   const layers = docs.map((d) => d.data)
@@ -151,12 +150,12 @@ export async function resolveUserConfig(location: Location, origin: string, sele
   // origin from the merged runtime, where a repository can replace the provider.
   if (!trustedLayers(layers, origin, selected)) return
 
-  const file = docs[0]
+  // OpenCode loads every one of these files, in this order, and the last one wins. Edit only that one.
+  const file = docs[docs.length - 1]
   let mode: ConfigAccess
   if (inline) mode = 'inline'
-  else if (docs.length !== 1) mode = 'multiple'
   // Dotfile managers own the target of a link. Report it, but never write through or replace it.
-  else if (linked) mode = 'readonly'
+  else if (file.linked) mode = 'readonly'
   else {
     mode = sources.get(file.path)!
     try {
@@ -167,7 +166,13 @@ export async function resolveUserConfig(location: Location, origin: string, sele
     }
   }
   const writable = mode === 'standard' || mode === 'home' || mode === 'custom'
-  return { mode, file: writable ? file : undefined, snapshot: layers.length === 1 ? layers[0] : {} }
+  return {
+    mode,
+    file: writable ? file : undefined,
+    // The files that load before the edited one. Fleet reads but never changes them.
+    others: docs.slice(0, -1).map((d) => d.data),
+    snapshot: inline && layers.length > 1 ? [{}] : layers,
+  }
 }
 
 export async function atomic(path: string, text: string, expected?: string) {

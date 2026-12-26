@@ -60,7 +60,20 @@ export function sanitized(data: Config) {
   }
 }
 
-export async function inventory(config: Config, directory: string) {
+// Several user files, in load order: lists add up and the last file that sets a value wins.
+function combined(configs: Config[]) {
+  const result: Record<string, unknown> = {}
+  for (const config of configs)
+    for (const [key, value] of Object.entries(sanitized(config))) {
+      const before = result[key]
+      if (Array.isArray(value) && Array.isArray(before))
+        result[key] = [...new Set([...before, ...value])].slice(0, 128)
+      else if (value !== undefined || !(key in result)) result[key] = value
+    }
+  return result as ReturnType<typeof sanitized>
+}
+
+export async function inventory(configs: Config[], directory: string) {
   const project = await loadConfig(directory).catch(() => undefined)
   const skills = await readdir(join(globalDirectory(), 'skills'), { withFileTypes: true }).catch(() => [])
   return {
@@ -69,7 +82,7 @@ export async function inventory(config: Config, directory: string) {
     opencode: version(health.host.version),
     platform: process.platform + '-' + process.arch,
     config: {
-      ...sanitized(config),
+      ...combined(configs),
       skills: skills
         .filter((s) => s.isDirectory())
         .map((s) => s.name)

@@ -422,8 +422,13 @@ test('startup checks in only verified user profiles and scopes undo to one file'
   await run()
   assert.equal(requests.at(-1).results[0].status, 'failed')
   race = false
+  const shared = settings.replace('{', '{ "autoupdate": true,')
+  await writeFile(standard, shared)
   await run()
-  assert.equal(requests.at(-1).inventory.config_access, 'multiple')
+  // Two files: only the last one loaded may be edited, but the other sets this, so neither changes.
+  assert.equal(requests.at(-1).inventory.config_access, 'home')
+  assert.equal(requests.at(-1).results[0].status, 'conflict')
+  assert.equal(await readFile(standard, 'utf8'), shared)
   assert.equal(await readFile(file, 'utf8'), settings)
   await unlink(standard)
   await run()

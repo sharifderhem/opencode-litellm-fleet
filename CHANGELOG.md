@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1
+
+- Devices with several OpenCode user configuration files can be managed. Fleet reads
+  all of them, edits only the one OpenCode loads last, and reports a conflict when
+  another file already sets the same thing. Files are never merged or moved.
+
 ## 0.13.0
 
 - Install about 2 MB instead of 463 MB. OpenCode's own packages, `solid-js` and

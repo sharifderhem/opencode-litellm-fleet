@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { plan } from '../src/management/actions.js'
 import { client } from '../src/management/client.js'
 import { parseConfig, resolveUserConfig } from '../src/management/config.js'
-import { sanitized } from '../src/management/inventory.js'
+import { inventory, sanitized } from '../src/management/inventory.js'
 import { startManagement } from '../src/management/index.js'
 
 const url = 'https://tools.test/mcp'
@@ -236,7 +236,7 @@ test('linked configuration checks in as read-only and is never written', async (
     const source = await resolve()
     assert.equal(source.mode, 'readonly')
     assert.equal(source.file, undefined)
-    assert.deepEqual(plain(source.snapshot), JSON.parse(text))
+    assert.deepEqual(plain(source.snapshot), [JSON.parse(text)])
   }
   await symlink(dotfiles, await profile('linked-directory'))
   await readonly()
@@ -282,4 +282,39 @@ test('linked configuration checks in as read-only and is never written', async (
   await symlink(join(home, 'missing'), dangling)
   process.env.OPENCODE_CONFIG = dangling
   await assert.rejects(resolve(), /Unsafe config/)
+})
+
+test('with several user files only the winning one is edited, and never against another file', () => {
+  const state = () => ({ owned: {}, completed: {} })
+  const go = (data, operation, others) =>
+    plan(JSON.stringify(data), { mode: 'managed', ...operation }, state(), others)
+  const memory = { kind: 'plugin', name: 'opencode-ai-hub-memory', value: '0.3.0' }
+  const base = { plugins: ['opencode-litellm-fleet@latest'], model: 'litellm/a' }
+
+  const added = go({}, memory, [base])
+  assert.equal(added.status, 'restart_required')
+  assert.match(added.text, /opencode-ai-hub-memory@0\.3\.0/)
+  assert.equal(go({}, memory, [{ plugins: ['opencode-ai-hub-memory@0.3.0'] }]).status, 'unchanged')
+  for (const entry of ['opencode-ai-hub-memory@0.2.0', '-*', '-opencode-ai-hub-memory'])
+    assert.equal(go({}, memory, [{ plugins: [entry] }]).status, 'conflict', entry)
+  assert.equal(go({ plugins: ['opencode-ai-hub-memory@0.3.0'] }, memory, [{ plugins: ['opencode-ai-hub-memory@0.2.0'] }]).status, 'conflict')
+
+  assert.equal(go({}, { kind: 'model', value: 'litellm/a' }, [base]).status, 'unchanged')
+  for (const mode of ['additive', 'managed', 'force'])
+    assert.equal(go({}, { kind: 'model', value: 'litellm/b', mode }, [base]).status, 'conflict')
+  assert.equal(go({}, { kind: 'model', value: 'litellm/b' }, [{ default_agent: 'plan', agents: { plan: { model: 'x/y' } } }]).status, 'conflict')
+  const server = { kind: 'mcp', name: 'docs', value: 'https://a.test/mcp' }
+  assert.equal(go({}, server, [{ mcp: { docs: { type: 'remote', url: 'https://b.test/mcp' } } }]).status, 'conflict')
+  assert.equal(go({}, server, [base]).status, 'restart_required')
+})
+
+test('inventory adds up lists and reports the last value set across files', async () => {
+  const { config } = await inventory(
+    [
+      { plugins: ['one@1.0.0'], model: 'litellm/a', default_agent: 'plan' },
+      { plugins: ['two@1.0.0'], model: 'litellm/b' },
+    ],
+    '/nonexistent',
+  )
+  assert.deepEqual([config.plugins, config.model, config.default_agent], [['one@1.0.0', 'two@1.0.0'], 'litellm/b', 'plan'])
 })

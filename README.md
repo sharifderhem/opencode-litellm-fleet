@@ -96,7 +96,7 @@ Management checks run at startup. If the provider, its key or the Hub is not rea
 - **The effective setting** is what Fleet edits and reports. OpenCode 2 prefers `mcp.servers`, `update` and `agents.title.model` over the older `mcp.<name>`, `autoupdate` and `small_model` keys, so Fleet uses whichever one your file relies on. If something else overrides a change, such as a model set on your default agent, the Hub gets `conflict` and the reason is written to `fleet-notify.log`.
 - **Disable** saves a plugin's entry locally for later restoration. **Remove** drops the entry and leaves the package cache intact. Fleet protects its own package and the automatic MCP connection.
 - **Undo** restores the previous configuration only when the file still matches the Fleet edit. The plugin preserves JSONC comments, checks for concurrent changes and tracks ownership separately for each file.
-- **Inventory only** means the device can report its status but cannot receive edits. Compatible Hubs use this mode for multiple user files, inline configuration, a read-only file or one reached through a link. Fleet never writes through or replaces a link. Pending work waits for writable access.
+- **Inventory only** means the device can report its status but cannot receive edits. Compatible Hubs use this mode for inline configuration, a read-only file or one reached through a link. With several user files, OpenCode loads all of them and the last one wins, so Fleet reads them all and edits only that last one. It reports a conflict when another file already sets the same thing. Fleet never writes through or replaces a link. Pending work waits for writable access.
 
 Fleet checks the XDG OpenCode directory, its `OPENCODE_CONFIG_DIR` replacement, and an explicit `OPENCODE_CONFIG` file. For projects under the home directory, it also checks `~/.opencode` when project configuration is enabled. Use absolute overrides outside project and package directories. Inline settings from `OPENCODE_CONFIG_CONTENT` cannot be edited. A project file alone cannot authorize management.
 
@@ -155,7 +155,7 @@ The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify
 | No provider key | Connect the provider in OpenCode or set its key. If the key comes from an environment variable, check that OpenCode is started with it. |
 | Management: HTTP 401 or 403 | The Hub rejected the key or management is off. Fix access, then restart OpenCode. |
 | Hub discovery failed | Check the provider origin's `/.well-known/fleet-notify` response from the machine running OpenCode. Verify HTTPS connectivity and Hub settings. |
-| Inventory only | Check for multiple configuration files, inline settings, symbolic or hard links and file permissions. |
+| Inventory only | Check for inline settings, symbolic or hard links and file permissions. |
 | Hub shows a conflict | Look for `Fleet did not apply` in `fleet-notify.log`. |
 | Plugin still on an old version | On OpenCode 2, run `opencode plugin update opencode-litellm-fleet` using the name currently in your config, then restart the host. |
 | MCP tools missing | Run `opencode mcp list` twice (the first can be empty) and check the permissions assigned to the developer's key. |

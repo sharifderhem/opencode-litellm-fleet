@@ -160,7 +160,7 @@ async function manage(
       device_id: state.device,
       inventory: {
         ...(await inventory(
-          text === undefined ? source.snapshot : parseConfig(text),
+          text === undefined ? source.snapshot : [...source.others, parseConfig(text)],
           ctx.location.directory,
         )),
         ...(supportsAccess ? { config_access: source.mode } : {}),
@@ -212,10 +212,14 @@ async function manage(
       }
       try {
         const next = structuredClone(state)
-        const change = plan(text, operation, next)
+        const change = plan(text, operation, next, source.others)
         if (change.text !== text) {
           const current = await resolveSource()
-          if (current?.file?.path !== config.path || current.file.text !== text)
+          if (
+            current?.file?.path !== config.path ||
+            current.file.text !== text ||
+            JSON.stringify(current.others) !== JSON.stringify(source.others)
+          )
             throw Error('Configuration source changed')
           // Preserve the backup before replacing the file. A failed comparison leaves the original intact.
           await atomic(path + '.backup', text)

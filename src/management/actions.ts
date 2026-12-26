@@ -173,10 +173,31 @@ function setting(data: Config, op: Operation, owned: unknown): Decision {
   return { path, value: desired, owned: desired }
 }
 
+// Whether one file says anything about the setting an operation changes.
+function defines(data: Config, op: Operation, agent: string) {
+  if (op.kind === 'plugin')
+    return [data.plugin, data.plugins]
+      .flatMap((list) => (Array.isArray(list) ? list : []))
+      .map(spec)
+      .some(
+        (id) =>
+          typeof id === 'string' &&
+          (id === op.name || id.startsWith(op.name + '@') || id === '-*' || id === '-' + op.name ||
+            (/^-.+\.\*$/.test(id) && !!op.name?.startsWith(id.slice(1, -1)))),
+      )
+  if (op.kind === 'mcp') return mcpServer(data, op.name!).value !== undefined
+  if (op.kind === 'small_model') return agentModel(data, 'title').value !== undefined
+  if (op.kind === 'autoupdate') return updatePreference(data).value !== undefined
+  if (op.kind === 'model') return data.model !== undefined || agentModel(data, agent).value !== undefined
+  return data[op.kind] !== undefined
+}
+
+/** `others` are user files OpenCode loads before this one. They are read, never edited. */
 export function plan(
   text: string,
   op: Operation,
   state: State,
+  others: Config[] = [],
 ): { status: Result; text: string; detail?: string } {
   const skip = (status: Result) => ({ text, status })
   // The Hub contract carries only the status, so keep the reason where the developer can read it.
@@ -208,6 +229,15 @@ export function plan(
   }
   const key = component ? kind + ':' + op.name : kind
   const decide = kind === 'plugin' ? plugin : kind === 'mcp' ? mcp : setting
+  const agents = [...others, data].map((d) => d.default_agent).filter((a): a is string => typeof a === 'string')
+  const agent = agents[agents.length - 1] ?? 'build'
+  const elsewhere = others.filter((d) => defines(d, op, agent))
+  if (elsewhere.length) {
+    // Already right in the one file that sets it. Otherwise two files would disagree, so leave both alone.
+    if (elsewhere.length === 1 && !defines(data, op, agent) && decide(elsewhere[0], op, undefined) === 'unchanged')
+      return skip('unchanged')
+    return conflicted('another OpenCode configuration file on this device also sets it')
+  }
   const edit = decide(data, op, state.owned[key])
   if (typeof edit === 'string') return skip(edit)
   if ('conflict' in edit) return conflicted(edit.conflict)
