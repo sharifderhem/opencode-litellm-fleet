@@ -14,6 +14,9 @@ const hostVersion = (ctx: any): string | undefined => {
   return undefined
 }
 
+// The terminal shows a queued message at once only when it has a description. Without one, OpenCode 2.6.6 displays nothing.
+const shown = (text: string) => ({ text, description: text })
+
 // A plain object: importing OpenCode's own packages at run time would add hundreds of MB to every install.
 const definition: Plugin.Plugin = {
   id: "opencode-fleet-notify",
@@ -36,7 +39,7 @@ const definition: Plugin.Plugin = {
           name: "fleet-doctor", description: "Show LiteLLM Fleet version, host info, and per-feature status",
           execute: async ({ sessionID: sid }) => {
             health.writeReport()
-            try { await ctx.session.synthetic({ sessionID: sid, resume: false, text: health.report() }) }
+            try { await ctx.session.synthetic({ sessionID: sid, resume: false, ...shown(health.report()) }) }
             catch (error) { health.log("warn", `fleet-doctor could not deliver: ${errorText(error)}`) }
           },
         })
@@ -127,7 +130,7 @@ const definition: Plugin.Plugin = {
             const id = prompt.text.trim()
             const ok = !!id && await engine.acknowledge(id)
             await ctx.session.synthetic({ sessionID: sid, resume: false,
-              text: ok ? `Fleet notice ${id} acknowledged.` : "Acknowledgment not confirmed. Use /fleet-ack <id> from a current notice; delivery failures will retry." })
+              ...shown(ok ? `Fleet notice ${id} acknowledged.` : "Acknowledgment not confirmed. Use /fleet-ack <id> from a current notice; delivery failures will retry.") })
           },
         })
       })
