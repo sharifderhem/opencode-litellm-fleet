@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.0
+
+- A skill removed from the LiteLLM catalog is also removed from devices at the next start.
+  Copies move to `.fleet-removed-skills` next to the `skills` folder. Edited copies stay.
+  It applies only to skills this version has seen in the catalog, so older leftovers stay.
+- A skill renamed inside its bundle replaces the old copy and no longer downloads at every start.
+- A shared skill folder deleted by hand is installed again instead of failing on every retry.
+
 ## 0.13.2
 
 - Installations under the old name `opencode-fleet-notify` also switch to

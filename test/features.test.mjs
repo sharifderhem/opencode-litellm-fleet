@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile, mkdir, symlink, rm, readdir } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, mkdir, symlink, rm, readdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
@@ -14,17 +14,17 @@ const gateway = { providerID: 'litellm', baseURL: 'https://gateway.test/prefix/v
 const skill = (body = 'Original instructions') => ({ 'SKILL.md': strToU8(`---\nname: example\ndescription: Example fixture\n---\n${body}\n`), 'references/guide.md': strToU8('Support file') })
 const entry = () => ({ name: 'bundle', version: '1', source: { source: 'archive', url: 'https://source.test/bundle.zip' } })
 async function fixture(fn) {
-  const root = await mkdtemp(join(tmpdir(), 'fleet-unit-'))
+  const base = await mkdtemp(join(tmpdir(), 'fleet-unit-')); const root = join(base, 'skills')
   const original = globalThis.fetch; const catalog = [entry()]; let reads = 0
   globalThis.fetch = async (url, options) => {
     assert.equal(url, 'https://gateway.test/prefix/claude-code/plugins')
     assert.equal(options.headers.Authorization, 'Bearer fixture-key')
     assert.equal(options.redirect, 'error')
-    return Response.json({ plugins: catalog })
+    return Response.json({ plugins: catalog, count: catalog.length })
   }
   const options = { root, download: async () => { reads++; return skill() } }
   try { await fn({ root, catalog, options, reads: () => reads }) }
-  finally { globalThis.fetch = original; await rm(root, { recursive: true, force: true }) }
+  finally { globalThis.fetch = original; await rm(base, { recursive: true, force: true }) }
 }
 
 test('Gateway URL retains deployment prefix and removes only trailing completion v1', () => {
@@ -86,7 +86,7 @@ test('Install, skip unchanged without download, then update changed version and 
   assert.equal(await readFile(join(root, 'example/references/guide.md'), 'utf8'), 'Support file')
 }))
 test('Preserve user-owned collisions and local edits, including additional local files', async () => fixture(async ({ root, catalog, options }) => {
-  await mkdir(join(root, 'example')); await writeFile(join(root, 'example/SKILL.md'), 'Personal')
+  await mkdir(join(root, 'example'), { recursive: true }); await writeFile(join(root, 'example/SKILL.md'), 'Personal')
   assert.deepEqual((await syncSkills(gateway, options)).conflicts, ['example'])
   assert.equal(await readFile(join(root, 'example/SKILL.md'), 'utf8'), 'Personal')
   await rm(join(root, 'example'), { recursive: true }); await syncSkills(gateway, options)
@@ -103,15 +103,102 @@ test('Conflicting host skill names and local symlinks never get overwritten', as
     assert.deepEqual(await readdir(outside), [])
   } finally { await rm(outside, { recursive: true, force: true }) }
 }))
-test('Network errors and withdrawn catalog preserve installed skills; failed sources can retry', async () => fixture(async ({ root, catalog, options }) => {
+test('Network errors preserve installed skills; failed sources can retry', async () => fixture(async ({ root, options }) => {
   options.download = async () => { throw new Error('offline') }
   assert.deepEqual((await syncSkills(gateway, options)).failed, ['bundle'])
   options.download = async () => skill(); await syncSkills(gateway, options)
-  catalog.length = 0; assert.equal((await syncSkills(gateway, options)).installed, 0)
+  for (const status of [403, 500]) {
+    globalThis.fetch = async () => new Response('', { status })
+    await assert.rejects(syncSkills(gateway, options), new RegExp(status))
+  }
   assert.match(await readFile(join(root, 'example/SKILL.md'), 'utf8'), /Original/)
-  globalThis.fetch = async () => new Response('', { status: 403 })
-  await assert.rejects(syncSkills(gateway, options), /403/)
-  assert.match(await readFile(join(root, 'example/SKILL.md'), 'utf8'), /Original/)
+}))
+
+// Withdrawal: `bundle` holds the skills one and two, `other` stays in the catalog.
+const named = (...names) => Object.fromEntries(names.map(name => [`${name}/SKILL.md`, strToU8(`---\nname: ${name}\ndescription: Example fixture\n---\nBody\n`)]))
+const withdrawal = fn => fixture(async f => {
+  const bundles = { bundle: named('one', 'two'), other: named('kept') }
+  f.catalog.push({ ...entry(), name: 'other' })
+  f.options.download = async e => { f.downloads = (f.downloads ?? 0) + 1; return bundles[e.name] }
+  const statePath = join(f.root, '.fleet-state.json'); const removed = join(f.root, '../.fleet-removed-skills')
+  await mkdir(join(f.root, 'personal'), { recursive: true }); await writeFile(join(f.root, 'personal/SKILL.md'), 'Mine')
+  await fn(Object.assign(f, {
+    bundles, statePath, removed, sync: () => syncSkills(gateway, f.options),
+    skills: async () => (await readdir(f.root)).filter(n => !n.startsWith('.')).sort(),
+    aside: async () => (await readdir(removed).catch(() => [])).map(n => n.slice(0, -37)).sort(),
+    state: async () => JSON.parse(await readFile(statePath, 'utf8')),
+  }))
+  assert.equal(await readFile(join(f.root, 'personal/SKILL.md'), 'utf8'), 'Mine')
+})
+test('A withdrawn entry moves its whole bundle aside, and publishing it again reinstalls it', async () => withdrawal(async f => {
+  assert.equal((await f.sync()).installed, 3)
+  const [bundle] = f.catalog.splice(0, 1)
+  const result = await f.sync()
+  assert.equal(result.withdrawn, 2); assert.deepEqual([result.failed, result.conflicts], [[], []])
+  assert.deepEqual(await f.skills(), ['kept', 'personal']); assert.deepEqual(await f.aside(), ['one', 'two'])
+  assert.deepEqual(Object.keys(await f.state()), ['kept'])
+  assert.match(await readFile(join(f.removed, (await readdir(f.removed))[0], 'SKILL.md'), 'utf8'), /Body/)
+  f.catalog.push(bundle)
+  assert.equal((await f.sync()).installed, 2); assert.deepEqual(await f.skills(), ['kept', 'one', 'personal', 'two'])
+}))
+test('A catalog that cannot prove absence withdraws nothing', async () => withdrawal(async f => {
+  await f.sync()
+  const other = f.catalog[1]
+  for (const body of [{ plugins: [], count: 0 }, { plugins: [other] }, { plugins: [other], count: 2 }, { plugins: [other, { name: 'broken' }], count: 2 }, { plugins: [other, null], count: 2 }]) {
+    globalThis.fetch = async () => Response.json(body)
+    assert.equal((await f.sync()).withdrawn, 0, JSON.stringify(body))
+  }
+  // Another gateway never offered these skills, so it cannot withdraw them.
+  globalThis.fetch = async () => Response.json({ plugins: [other], count: 1 })
+  assert.equal((await syncSkills({ ...gateway, baseURL: 'https://elsewhere.test/v1' }, f.options)).withdrawn, 0)
+  assert.deepEqual(await f.skills(), ['kept', 'one', 'personal', 'two']); assert.deepEqual(await f.aside(), [])
+}))
+test('Skills installed by an older version are withdrawn only after being seen in the catalog, recorded once', async () => withdrawal(async f => {
+  await f.sync()
+  const old = await f.state(); for (const row of Object.values(old)) delete row.gateway
+  const [bundle] = f.catalog.splice(0, 1); await writeFile(f.statePath, JSON.stringify(old))
+  assert.equal((await f.sync()).withdrawn, 0); assert.deepEqual(await f.skills(), ['kept', 'one', 'personal', 'two'])
+  assert.equal((await f.state()).one.gateway, undefined)
+  f.catalog.push(bundle); await f.sync()
+  assert.ok((await f.state()).one.gateway); const { ino } = await stat(f.statePath)
+  await f.sync(); assert.equal((await stat(f.statePath)).ino, ino, 'state is not rewritten')
+  f.catalog.pop(); assert.equal((await f.sync()).withdrawn, 2)
+}))
+test('An edited copy of a withdrawn skill stays and is reported', async () => withdrawal(async f => {
+  await f.sync(); await writeFile(join(f.root, 'one/notes.md'), 'Keep me'); f.catalog.shift()
+  const result = await f.sync()
+  assert.equal(result.withdrawn, 1); assert.deepEqual(result.conflicts, ['one'])
+  assert.deepEqual(await f.skills(), ['kept', 'one', 'personal'])
+}))
+test('A skill renamed inside its bundle replaces the old copy without repeated downloads', async () => withdrawal(async f => {
+  await f.sync(); f.bundles.bundle = named('one', 'renamed'); f.catalog[0].version = '2'
+  const result = await f.sync()
+  assert.equal(result.withdrawn, 1); assert.deepEqual(await f.skills(), ['kept', 'one', 'personal', 'renamed'])
+  const { downloads } = f; await f.sync(); assert.equal(f.downloads, downloads)
+}))
+test('An old leftover of a renamed skill is kept as the developer\'s own', async () => withdrawal(async f => {
+  await f.sync()
+  const old = await f.state(); delete old.two.gateway; await writeFile(f.statePath, JSON.stringify(old))
+  f.bundles.bundle = named('one'); f.catalog[0].version = '2'
+  assert.equal((await f.sync()).withdrawn, 0); assert.equal((await f.state()).two, undefined)
+  const { downloads } = f; await f.sync(); assert.equal(f.downloads, downloads)
+  f.catalog.shift(); await f.sync(); assert.deepEqual(await f.skills(), ['kept', 'personal', 'two'])
+}))
+test('A missing folder is reinstalled while offered and forgotten once withdrawn', async () => withdrawal(async f => {
+  await f.sync(); await rm(join(f.root, 'one'), { recursive: true })
+  const healed = await f.sync(); assert.equal(healed.installed, 1); assert.deepEqual(healed.failed, [])
+  // The same state as a crash between moving the folder and saving.
+  await rm(join(f.root, 'one'), { recursive: true }); f.catalog.shift()
+  const result = await f.sync(); assert.deepEqual([result.withdrawn, result.failed], [1, []])
+  assert.deepEqual(Object.keys(await f.state()), ['kept'])
+}))
+test('A failed move keeps the skill, does not stop other work, and is retried', async () => withdrawal(async f => {
+  await f.sync(); f.catalog.shift(); f.catalog[0].version = '2'; f.bundles.other = named('kept', 'extra')
+  await writeFile(f.removed, 'not a folder')
+  const result = await f.sync()
+  assert.deepEqual(result.failed, ['one', 'two']); assert.equal(result.installed, 1)
+  assert.deepEqual(await f.skills(), ['extra', 'kept', 'one', 'personal', 'two'])
+  await rm(f.removed); assert.equal((await f.sync()).withdrawn, 2)
 }))
 test('V1 enriches custom provider config in memory and preserves unrelated models', async () => {
   const original = globalThis.fetch
@@ -128,7 +215,7 @@ test('V1 enriches custom provider config in memory and preserves unrelated model
 })
 
 test('Concurrent sync is refused and a crashed-process lock is reclaimed', async () => fixture(async ({ root, options }) => {
-  await mkdir(join(root, '.fleet-lock')); await writeFile(join(root, '.fleet-lock/pid'), String(process.pid))
+  await mkdir(join(root, '.fleet-lock'), { recursive: true }); await writeFile(join(root, '.fleet-lock/pid'), String(process.pid))
   await assert.rejects(syncSkills(gateway, options), /locked/)
   await writeFile(join(root, '.fleet-lock/pid'), '2147483647')
   assert.equal((await syncSkills(gateway, options)).installed, 1)

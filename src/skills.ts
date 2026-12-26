@@ -10,13 +10,19 @@ import { gatewayGet, gatewayURL, readBytes, withTimeout, type Gateway } from './
 const run = promisify(execFile)
 const MAX_BYTES = 16 * 1024 * 1024
 const MAX_FILES = 512
+/** Next to the skills folder, not inside it, so OpenCode does not load what is in it. */
+const REMOVED = '.fleet-removed-skills'
 const hash = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex')
 type Files = Record<string, Uint8Array>
 type Entry = { name: string; version?: string; source: { source: string; repo?: string; url?: string; path?: string; ref?: string; sha256?: string } }
-type Installed = { owner: string; revision: string; hashes: Record<string, string> }
+/** `gateway` is set once this version has seen the skill offered there. Without it a skill is never withdrawn. */
+type Installed = { owner: string; revision: string; hashes: Record<string, string>; gateway?: string }
 type State = Record<string, Installed>
-export type SyncResult = { installed: number; updated: number; unchanged: number; conflicts: string[]; failed: string[]; reasons?: string[] }
+export type SyncResult = { installed: number; updated: number; unchanged: number; withdrawn: number; conflicts: string[]; failed: string[]; reasons?: string[] }
 export const defaultSkillsRoot = () => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'opencode', 'skills')
+
+/** Status detail shared by V1 and V2. */
+export const skillsSummary = (r: SyncResult) => `${r.conflicts.length} conflicts preserved${r.withdrawn ? `; ${r.withdrawn} withdrawn, kept in ${REMOVED}` : ''}`
 
 /** V1 has no skill inventory on the legacy plugin client. Inspect discovery roots. */
 export async function localSkillNames(directory: string, extra: string[] = []): Promise<Set<string>> {
@@ -147,6 +153,16 @@ async function hashes(path: string, prefix = ''): Promise<Record<string, string>
   }
   return result
 }
+/** undefined: missing. null: not a plain folder, so never touched. */
+async function localCopy(path: string): Promise<Record<string, string> | null | undefined> {
+  try {
+    const stat = await lstat(path)
+    return stat.isDirectory() && !stat.isSymbolicLink() ? await hashes(path) : null
+  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null }
+}
+/** A catalog that can prove absence: complete, well-formed and not empty (an empty one may be a new or broken gateway). */
+const provesAbsence = (catalog: { plugins: Entry[]; count?: unknown }) => catalog.plugins.length > 0 && catalog.count === catalog.plugins.length
+  && catalog.plugins.every(e => !!e && typeof e.name === 'string' && !!e.name && !!e.source && typeof e.source === 'object')
 const equal = (a: Record<string, string>, b: Record<string, string>) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([p, h]) => b[p] === h)
 
 async function acquireLock(lock: string): Promise<void> {
@@ -180,14 +196,15 @@ export async function syncSkills(gateway: Gateway, options: {
   root?: string; signal?: AbortSignal; existingNames?: Set<string>;
   download?: typeof downloadSource;
 } = {}): Promise<SyncResult> {
-  const response = await gatewayGet(gateway, 'claude-code/plugins', options.signal) as { plugins?: Entry[] }
-  if (!response || !Array.isArray(response.plugins) || response.plugins.length > 200) throw new Error('Invalid skill catalog')
   const root = options.root ?? defaultSkillsRoot()
   await safeDirectory(root)
   const statePath = join(root, '.fleet-state.json'); const lock = join(root, '.fleet-lock')
   await acquireLock(lock)
-  const result: SyncResult = { installed: 0, updated: 0, unchanged: 0, conflicts: [], failed: [] }
+  const result: SyncResult = { installed: 0, updated: 0, unchanged: 0, withdrawn: 0, conflicts: [], failed: [] }
   try {
+    // Read under the lock: an older list must not undo what another process just installed.
+    const response = await gatewayGet(gateway, 'claude-code/plugins', options.signal) as { plugins: Entry[]; count?: unknown }
+    if (!response || !Array.isArray(response.plugins) || response.plugins.length > 200) throw new Error('Invalid skill catalog')
     let state: State = {}
     try {
       if ((await lstat(statePath)).isSymbolicLink()) throw new Error('Unsafe state')
@@ -196,33 +213,56 @@ export async function syncSkills(gateway: Gateway, options: {
     }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Cannot read managed skill state') }
     const save = async () => { const temp = join(root, `.fleet-state-${randomUUID()}`); await writeFile(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 }); await rename(temp, statePath) }
+    const fail = (name: string, error: unknown) => { result.failed.push(name); (result.reasons ??= []).push(`${name}: ${String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 160)}`) }
+    const base = gatewayURL(gateway.baseURL, ''); const origin = hash(base); const ownerOf = (name: string) => hash(base + '\0' + name)
+    const complete = provesAbsence(response)
+    const existing = new Set(options.existingNames)
+    /** Move an unedited copy out of the skills folder. An edited one stays. */
+    const withdraw = async (name: string) => {
+      const target = join(root, name); const current = await localCopy(target)
+      if (current !== undefined) {
+        if (!current || !equal(current, state[name].hashes)) { result.conflicts.push(name); return }
+        const removed = join(dirname(root), REMOVED); await safeDirectory(removed)
+        await rename(target, join(removed, `${name}-${randomUUID()}`)); result.withdrawn++
+      }
+      delete state[name]; existing.delete(name); await save()
+    }
+    const markSeen = async (names: string[]) => {
+      const fresh = complete ? names.filter(name => state[name]?.gateway !== origin) : []
+      for (const name of fresh) state[name].gateway = origin
+      if (fresh.length) await save()
+    }
+    if (complete) {
+      const offered = new Set(response.plugins.map(e => ownerOf(e.name)))
+      for (const [name, row] of Object.entries(state)) {
+        if (options.signal?.aborted) break
+        if (row.gateway === origin && !offered.has(row.owner)) try { await withdraw(name) } catch (error) { fail(name, error) }
+      }
+    }
     for (const entry of response.plugins) {
       if (options.signal?.aborted) break
       if (!entry || typeof entry.name !== 'string' || !entry.source || typeof entry.source !== 'object') { result.failed.push('invalid entry'); continue }
-      const owner = hash(gatewayURL(gateway.baseURL, '') + '\0' + entry.name)
+      const owner = ownerOf(entry.name)
       const revision = hash(JSON.stringify({ version: entry.version, source: entry.source }))
       const managed = Object.entries(state).filter(([, v]) => v.owner === owner)
       try {
         const stableRevision = !!entry.version || !!entry.source.sha256
         if (stableRevision && managed.length && managed.every(([, v]) => v.revision === revision)) {
-          for (const [name, previous] of managed) {
-            if (equal(await hashes(join(root, name)), previous.hashes)) result.unchanged++
-            else result.conflicts.push(name)
+          const copies = await Promise.all(managed.map(([name]) => localCopy(join(root, name))))
+          // A missing folder is installed again below, like any other offered skill.
+          if (!copies.includes(undefined)) {
+            managed.forEach(([name, previous], i) => { if (copies[i] && equal(copies[i]!, previous.hashes)) result.unchanged++; else result.conflicts.push(name) })
+            await markSeen(managed.map(([name]) => name))
+            continue
           }
-          continue
         }
         const bundles = skillBundles(await (options.download ?? downloadSource)(entry, options.signal))
         for (const [name, files] of bundles) {
           const target = join(root, name); const previous = Object.hasOwn(state, name) ? state[name] : undefined
-          let current: Record<string, string> | undefined
-          try {
-            const stat = await lstat(target)
-            if (!stat.isDirectory() || stat.isSymbolicLink()) { result.conflicts.push(name); continue }
-            current = await hashes(target)
-          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { result.conflicts.push(name); continue } }
-          if ((current && (!previous || previous.owner !== owner || !equal(current, previous.hashes))) || (!previous && options.existingNames?.has(name))) { result.conflicts.push(name); continue }
+          const current = await localCopy(target)
+          if (current === null || (current && (!previous || previous.owner !== owner || !equal(current, previous.hashes))) || (!current && existing.has(name))) { result.conflicts.push(name); continue }
           const next = Object.fromEntries(Object.entries(files).map(([p, bytes]) => [p, hash(bytes)]))
-          if (current && equal(current, next)) { state[name] = { owner, revision, hashes: next }; await save(); result.unchanged++; continue }
+          if (current && equal(current, next)) { state[name] = { owner, revision, hashes: next, gateway: previous?.gateway }; await save(); result.unchanged++; continue }
           const stage = await mkdtemp(join(root, '.fleet-stage-')); const backup = join(root, `.fleet-backup-${randomUUID()}`)
           try {
             for (const [path, bytes] of Object.entries(files)) { await mkdir(dirname(join(stage, path)), { recursive: true }); await writeFile(join(stage, path), bytes, { flag: 'wx', mode: 0o600 }) }
@@ -234,13 +274,19 @@ export async function syncSkills(gateway: Gateway, options: {
               try { await lstat(target); result.conflicts.push(name); continue } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
             }
             try { await rename(stage, target) } catch (error) { if (current) await rename(backup, target); throw error }
-            state[name] = { owner, revision, hashes: next }; await save()
+            state[name] = { owner, revision, hashes: next, gateway: previous?.gateway }; await save()
             if (current) { await rm(backup, { recursive: true }); result.updated++ } else result.installed++
           } finally { await rm(stage, { recursive: true, force: true }) }
         }
-      } catch (error) { result.failed.push(entry.name); (result.reasons ??= []).push(`${entry.name}: ${String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 160)}`) }
+        await markSeen([...bundles.keys()].filter(name => state[name]?.owner === owner))
+        // Skills renamed or dropped inside the bundle. What may not be withdrawn becomes the developer's own.
+        if (complete) for (const [name, row] of managed) {
+          if (bundles.has(name)) continue
+          if (row.gateway === origin) await withdraw(name)
+          if (state[name]) { delete state[name]; await save() }
+        }
+      } catch (error) { fail(entry.name, error) }
     }
-    // Additive by design: catalog withdrawal never deletes local skills.
     return result
   } finally { await rm(lock, { recursive: true, force: true }) }
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Plugin, Hooks } from '@opencode-ai/plugin'
 import { gatewayGet, retryDelayMs, modelMetadata, selectProvider, type Gateway } from './gateway.js'
 import { MCP_NAME, remoteMcpConfig, sameMcpConfig, type RemoteMcpConfig } from './mcp.js'
-import { syncSkills, localSkillNames } from './skills.js'
+import { syncSkills, skillsSummary, localSkillNames } from './skills.js'
 import { detectV1Capabilities, doctorFile, errorText, gitAvailable, health, startUpdateCheck, type Feature } from './health.js'
 
 /** V1 config hook enriches providers and registers MCP in memory without disk edits. */
@@ -24,9 +24,9 @@ export const legacyFeatures: Plugin = async ({ directory, client }, options = {}
     if (!gateway || pending || skillsDone || abort.signal.aborted) return pending
     pending = (async () => {
       const result = await syncSkills(gateway!, { signal: abort.signal, existingNames: await localSkillNames(directory, extraPaths) })
-      if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, `${result.conflicts.length} conflicts preserved`)
-      else { health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`); skillsDone = true }
-      if (result.installed || result.updated) console.info('[fleet-notify] Skills synced; V1 may require reloading the project to discover changes.')
+      if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, skillsSummary(result))
+      else { health.set('skills', 'ok', skillsSummary(result)); skillsDone = true }
+      if (result.installed || result.updated || result.withdrawn) console.info('[fleet-notify] Skills synced; V1 may require reloading the project to discover changes.')
       if (result.conflicts.length || result.failed.length) console.warn(`[fleet-notify] Skills: ${result.conflicts.length} conflicts preserved; ${result.failed.length} sources unavailable.`)
     })().catch((error) => { if (!abort.signal.aborted) { health.set('skills', `failed:${errorText(error)}`); console.warn('[fleet-notify] Skills could not refresh; existing files preserved.') } }).finally(() => { pending = undefined })
     return pending

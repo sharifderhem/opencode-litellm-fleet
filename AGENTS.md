@@ -10,8 +10,8 @@ load into OpenCode. It talks to the AI Hub (`https://rts.ai-hub.center`) and doe
 
 1. **Notifications** from the dashboard backend's fleet feed (`ai-dashboard/backend/modules/fleet/`
    in the AI-Hub monorepo), with acknowledgments. Polls about every 90 s.
-2. **Skills**: additive sync of LiteLLM's skill catalog (`/claude-code/plugins`) into
-   `~/.config/opencode/skills`. Never overwrites personal or locally modified skills.
+2. **Skills**: sync of LiteLLM's skill catalog (`/claude-code/plugins`) into
+   `~/.config/opencode/skills`. Never overwrites or removes personal or locally modified skills.
 3. **MCP**: registers an in-memory remote MCP server `fleet-litellm` (the gateway's `/mcp`, base URL
    minus `/v1`, header `x-litellm-api-key: Bearer <key>`). Never written to the user's config.
 4. **Model metadata**: prices and context limits from LiteLLM `/model/info`.
@@ -84,6 +84,11 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 - **V1 startup** awaits the plugin: notifications get 1 s (then connect in the background), `model/info` 2 s.
 - **Secrets**: the LiteLLM key is never sent to skill sources (archives/git) and never logged.
   `health.ts` masks known secrets; keep using it for anything written to disk or printed.
+- **Skills leave devices when they leave the catalog**, but are moved to `.fleet-removed-skills`, never deleted.
+  Absence counts only in a non-empty, well-formed catalog whose `count` matches, and only for rows whose
+  `gateway` field shows that this gateway offered the skill to a version with this feature. Rows without the
+  field are never withdrawn: old installs must not vanish on upgrade. LiteLLM hides disabled entries from
+  ordinary keys, so Disable also withdraws; admin keys still see them.
 - **Skills Git sources use a batched sparse checkout.** A plain partial clone fetches each file
   lazily (about 25 s for 22 files) and used to time out. Keep it batched.
 - **Management never reports a change that has no effect.** A setting overridden elsewhere is a `conflict`

@@ -2,7 +2,7 @@ import type { Plugin } from '@opencode/plugin'
 import { enrichModel, gatewayGet, missingKey, retryDelayMs, modelMetadata, selectProvider, type Gateway, type ModelMetadata } from './gateway.js'
 import { providerKey } from './config.js'
 import { MCP_NAME, remoteMcpConfig, sameMcpConfig, type RemoteMcpConfig } from './mcp.js'
-import { syncSkills } from './skills.js'
+import { syncSkills, skillsSummary } from './skills.js'
 import { detectV2Capabilities, errorText, gitAvailable, health, type Feature } from './health.js'
 
 /** Separate lifecycle: notification discovery/outages never disable LiteLLM features. */
@@ -70,10 +70,10 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
           if (!health.caps['skill.list']) { done.add('skills'); return health.set('skills', 'skipped:host lacks skill.list') }
           const existing = (await ctx.skill.list()).data
           const result = await syncSkills(gateway, { signal: abort.signal, existingNames: new Set(existing.map(s => s.id)) })
-          if (!abort.signal.aborted && (result.installed || result.updated) && health.caps['skill.reload']) await ctx.skill.reload()
+          if (!abort.signal.aborted && (result.installed || result.updated || result.withdrawn) && health.caps['skill.reload']) await ctx.skill.reload()
           if (result.conflicts.length || result.failed.length) console.warn(`[fleet-notify] Skills: ${result.conflicts.length} conflicts preserved; ${result.failed.length} sources unavailable.`)
-          if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, `${result.conflicts.length} conflicts preserved`)
-          else { health.set('skills', 'ok', `${result.conflicts.length} conflicts preserved`); done.add('skills') }
+          if (result.failed.length) health.set('skills', `failed:${result.failed.length} source(s) unavailable [${(result.reasons ?? []).join('; ')}]${await gitAvailable() ? '' : ' (git not found on PATH; Git skill sources need it)'}`, skillsSummary(result))
+          else { health.set('skills', 'ok', skillsSummary(result)); done.add('skills') }
         })().catch(error => { health.set('skills', `failed:${errorText(error)}`); throw error }),
         (async () => {
           if (done.has('mcp')) return

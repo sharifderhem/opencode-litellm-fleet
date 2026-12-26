@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createServer as httpsServer } from 'node:https'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
@@ -12,11 +12,13 @@ const root = resolve(process.env.FLEET_TEST_PACKAGE_PATH ?? new URL('..', import
 const fixture = await mkdtemp(join(tmpdir(), 'fleet-features-host-'))
 const project = join(fixture, 'project'); await mkdir(project)
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(fixture, 'key.pem'), '-out', join(fixture, 'cert.pem'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' })
-let version = '1'; let downloads = 0; let catalogReads = 0; let metadataReads = 0
+let version = '1'; let withdrawn = false; let downloads = 0; let catalogReads = 0; let metadataReads = 0
 let mcpInitializes = 0; let mcpLists = 0; let mcpCalls = 0; let mcpOfflineReads = 0
 let mcpOffline = true
 const archive = httpsServer({ key: await readFile(join(fixture, 'key.pem')), cert: await readFile(join(fixture, 'cert.pem')) }, (req, res) => {
-  assert.equal(req.headers.authorization, undefined); downloads++
+  assert.equal(req.headers.authorization, undefined)
+  if (req.url === '/kept.zip') return res.end(zipSync({ 'SKILL.md': strToU8('---\nname: fleet-kept\ndescription: Stays in the catalog\n---\nKept\n') }))
+  downloads++
   res.end(zipSync({ 'skills/fleet-fixture/SKILL.md': strToU8(`---\nname: fleet-fixture\ndescription: Isolated host test\n---\nRevision ${version}\n`), 'skills/fleet-fixture/references/guide.md': strToU8('Reference fixture') }))
 })
 await new Promise(r => archive.listen(0, '127.0.0.1', r))
@@ -54,7 +56,7 @@ const mock = createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json')
   // OpenCode 2.6.6 reads /v1/model/info itself and then hands plugins frozen cost entries.
   if (req.url === '/gateway/model/info' || req.url === '/gateway/v1/model/info') { metadataReads++; return res.end(JSON.stringify({ data: [{ model_name: 'fixture-model', model_info: { input_cost_per_token: 0.000002, output_cost_per_token: 0.000006, cache_read_input_token_cost: 0.000001, cache_creation_input_token_cost: 0.000003, max_input_tokens: 128000, max_output_tokens: 4096 } }] })) }
-  if (req.url === '/gateway/claude-code/plugins') { catalogReads++; return res.end(JSON.stringify({ plugins: [{ name: 'fixture', version, source: { source: 'archive', url: `https://127.0.0.1:${archive.address().port}/skill.zip` } }] })) }
+  if (req.url === '/gateway/claude-code/plugins') { catalogReads++; const entry = (name, version, file) => ({ name, version, source: { source: 'archive', url: `https://127.0.0.1:${archive.address().port}/${file}` } }); const plugins = [entry('kept', '1', 'kept.zip'), ...(withdrawn ? [] : [entry('fixture', version, 'skill.zip')])]; return res.end(JSON.stringify({ plugins, count: plugins.length })) }
   res.writeHead(404).end('{}')
 })
 await new Promise(r => mock.listen(0, '127.0.0.1', r))
@@ -157,8 +159,20 @@ try {
   await until(() => mcpLists > beforeAddedMcpLists, 'new MCP tool discovery on restart')
   assert.equal(downloads, 2)
   assert.match(await readFile(join(skillRoot, 'personal/SKILL.md'), 'utf8'), /Personal instructions/)
+  // Restart after a withdrawal: the copy is moved aside and OpenCode does not load it from there.
+  await stopHost(); withdrawn = true; await boot()
+  const removed = join(skillRoot, '..', '.fleet-removed-skills')
+  await until(async () => !(await readdir(skillRoot)).includes('fleet-fixture'), 'skill withdrawal')
+  const listed = async () => JSON.stringify(await api('/skill'))
+  // OpenCode 1 cannot reload skills, so it may list the skill until the next start.
+  if (!legacy) await until(async () => !(await listed()).includes('fleet-fixture'), 'skill gone in the running host')
+  await stopHost(); await boot()
+  await until(async () => (await listed()).includes('fleet-kept'), 'remaining skills')
+  assert.doesNotMatch(await listed(), /fleet-fixture/); assert.match(await listed(), /personal/)
+  const [aside, ...more] = await readdir(removed); assert.equal(more.length, 0)
+  assert.match(await readFile(join(removed, aside, 'SKILL.md'), 'utf8'), /Revision 2/)
   assert.equal(await readFile(join(project, 'opencode.json'), 'utf8'), JSON.stringify(config))
-  console.log(JSON.stringify({ passed: true, legacy, fixture, checks: ['gateway prefix/auth', 'archive without gateway credentials', 'real skill discovery', 'preserved personal skill', 'model limits and exact prices', 'MCP connection and tool discovery', 'harmless MCP tool call', 'denied MCP credential', 'MCP recovery when offline at startup', 'no re-sync on new sessions or time', 'unchanged revision skips download on restart', 'changed revision and new tool arrive on restart', 'saved config untouched'] }, null, 2))
+  console.log(JSON.stringify({ passed: true, legacy, fixture, checks: ['gateway prefix/auth', 'archive without gateway credentials', 'real skill discovery', 'preserved personal skill', 'model limits and exact prices', 'MCP connection and tool discovery', 'harmless MCP tool call', 'denied MCP credential', 'MCP recovery when offline at startup', 'no re-sync on new sessions or time', 'unchanged revision skips download on restart', 'changed revision and new tool arrive on restart', 'withdrawn skill moved aside and not listed', 'saved config untouched'] }, null, 2))
 } finally {
   child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 2000).unref(); mock.closeAllConnections(); archive.closeAllConnections()
   await Promise.all([new Promise(r => mock.close(r)), new Promise(r => archive.close(r))])
