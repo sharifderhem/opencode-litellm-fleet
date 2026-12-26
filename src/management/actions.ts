@@ -1,15 +1,20 @@
 import { applyEdits, modify } from 'jsonc-parser'
+import { health } from '../health.js'
 import { parseConfig, parserText, removeEntry } from './config.js'
+import { agentModel, mcpServer, modelReference, object, updatePreference, type Path } from './effective.js'
 import type { Config, Operation, Result, State } from './types.js'
 
 const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const release =
   /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
-const object = (v: unknown): v is Config => v !== null && typeof v === 'object' && !Array.isArray(v)
 const spec = (entry: unknown) => (Array.isArray(entry) ? entry[0] : object(entry) ? entry.package : entry)
-type Edit = { path: (string | number)[]; value: unknown; owned: unknown }
-type Decision = Edit | 'conflict' | 'unsupported' | 'unchanged'
+type Edit = { path: Path; value: unknown; owned: unknown; also?: Path }
+type Conflict = { conflict: string }
+type Decision = Edit | Conflict | 'unsupported' | 'unchanged'
+
+const conflict = (reason: string): Conflict => ({ conflict: reason })
+const DIFFERENT = "the developer's value differs and this mode preserves it"
 
 function plugin(data: Config, op: Operation, owned: unknown): Decision {
   const { name, intent = 'set', value, mode } = op
@@ -20,27 +25,40 @@ function plugin(data: Config, op: Operation, owned: unknown): Decision {
     ['opencode-fleet-notify', 'opencode-litellm-fleet', 'node_modules', 'favicon.ico'].includes(name)
   )
     return 'unsupported'
-  if (data.plugins !== undefined && data.plugin !== undefined) return 'conflict'
+  if (data.plugins !== undefined && data.plugin !== undefined)
+    return conflict('both plugin and plugins are configured')
   const key = data.plugins !== undefined ? 'plugins' : 'plugin'
   const list = data[key] === undefined ? [] : data[key]
-  if (!Array.isArray(list)) return 'conflict'
+  if (!Array.isArray(list)) return conflict(key + ' is not a list')
   const matches = list.flatMap((p, i) => {
     const id = spec(p)
     return typeof id === 'string' && (id === name || id.startsWith(name + '@')) ? [i] : []
   })
-  if (matches.length > 1) return 'conflict'
+  if (matches.length > 1) return conflict('the plugin is listed more than once')
   const index = matches[0] ?? -1
   const current = list[index]
   const saved = object(owned) ? owned.disabled : undefined
+  // OpenCode 2 unloads a plugin when a later "-name" or wildcard entry matches it.
+  const removed =
+    current !== undefined &&
+    list
+      .slice(index + 1)
+      .some(
+        (p) =>
+          typeof p === 'string' &&
+          (p === '-*' || p === '-' + name || (/^-.+\.\*$/.test(p) && name.startsWith(p.slice(1, -1)))),
+      )
   const isManaged = typeof owned === 'string' && owned === JSON.stringify(current)
   const append = (entry: unknown): Edit => ({
     path: data[key] === undefined ? [key] : [key, -1],
     value: data[key] === undefined ? [entry] : entry,
     owned: JSON.stringify(entry),
   })
+  if (removed && (intent === 'enable' || intent === 'set'))
+    return conflict('a later "-" entry in ' + key + ' unloads this plugin')
   if (intent === 'enable') {
     if (current !== undefined) return 'unchanged'
-    if (!saved || !object(owned) || owned.key !== key) return 'conflict'
+    if (!saved || !object(owned) || owned.key !== key) return conflict('no disabled copy was saved by Fleet')
     return append(saved)
   }
   if (intent === 'disable' || intent === 'remove') {
@@ -48,7 +66,7 @@ function plugin(data: Config, op: Operation, owned: unknown): Decision {
       if (intent === 'remove' && saved) return { path: [], value: undefined, owned: undefined }
       return 'unchanged'
     }
-    if (!isManaged && mode !== 'force') return 'conflict'
+    if (!isManaged && mode !== 'force') return conflict(DIFFERENT)
     return {
       path: [key, index],
       value: undefined,
@@ -58,11 +76,11 @@ function plugin(data: Config, op: Operation, owned: unknown): Decision {
   if (typeof value !== 'string' || value.length > 48 || !release.test(value)) return 'unsupported'
   const target = name + '@' + value
   if (current === undefined) {
-    if (saved) return 'conflict' // Restore explicitly before replacing a disabled entry.
+    if (saved) return conflict('the plugin is disabled by Fleet, enable it first')
     return append(key === 'plugins' ? { package: target } : target)
   }
   if (spec(current) === target) return 'unchanged'
-  if (mode !== 'force' && !(mode === 'managed' && isManaged)) return 'conflict'
+  if (mode !== 'force' && !(mode === 'managed' && isManaged)) return conflict(DIFFERENT)
   // Change just the package string. Never replace a user's options.
   const path: Edit['path'] = [key, index]
   let next: unknown = target
@@ -80,9 +98,10 @@ function mcp(data: Config, op: Operation, owned: unknown): Decision {
   const { name, intent = 'set', value, mode } = op
   if (!name || !identifier.test(name) || ['constructor', 'prototype', 'fleet-litellm'].includes(name))
     return 'unsupported'
-  if (data.mcp !== undefined && !object(data.mcp)) return 'conflict'
-  const current = object(data.mcp) ? data.mcp[name] : undefined
-  const path = ['mcp', name]
+  if (data.mcp !== undefined && !object(data.mcp)) return conflict('mcp is not an object')
+  const { path, value: current, field: toggle, shadowed } = mcpServer(data, name)
+  // In the older layout these names would replace OpenCode's own MCP settings.
+  if (path.length === 2 && ['servers', 'timeout'].includes(name)) return 'unsupported'
   if (intent === 'set') {
     if (
       typeof value !== 'string' ||
@@ -100,36 +119,72 @@ function mcp(data: Config, op: Operation, owned: unknown): Decision {
       return { path, value: entry, owned: JSON.stringify(entry) }
     }
   }
-  if (current === undefined) return intent === 'remove' ? 'unchanged' : 'conflict'
-  if (!object(current) || current.type !== 'remote') return 'conflict'
-  const field = intent === 'set' ? 'url' : 'disabled' in current ? 'disabled' : 'enabled'
-  const desired = intent === 'set' ? value : field === 'disabled' ? intent === 'disable' : intent === 'enable'
-  if (intent !== 'remove' && current[field] === desired) return 'unchanged'
-  if (mode !== 'force' && !(mode === 'managed' && owned === JSON.stringify(current))) return 'conflict'
-  if (intent === 'remove') return { path, value: undefined, owned: undefined }
+  if (current === undefined)
+    return intent === 'remove' ? 'unchanged' : conflict('the server is not configured')
+  if (!object(current) || current.type !== 'remote') return conflict('only remote servers can be changed')
+  if (intent === 'set' && current.url === value) return 'unchanged'
+  // An absent flag means enabled. Each layout has its own flag and OpenCode ignores the other one.
+  const enabled = toggle === 'disabled' ? current.disabled !== true : current.enabled !== false
+  if ((intent === 'enable' && enabled) || (intent === 'disable' && !enabled)) return 'unchanged'
+  if (mode !== 'force' && !(mode === 'managed' && owned === JSON.stringify(current)))
+    return conflict(DIFFERENT)
+  if (intent === 'remove') {
+    // Dropping only the effective entry would bring the other definition back to life.
+    if (shadowed && mode !== 'force') return conflict('the server is also defined at ' + shadowed.join('.'))
+    return { path, value: undefined, owned: undefined, also: shadowed }
+  }
   // Never forward existing credentials to a different endpoint, even with force.
-  if (intent === 'set' && ('headers' in current || 'oauth' in current)) return 'conflict'
-  if ('enabled' in current && 'disabled' in current) return 'conflict'
+  if (intent === 'set' && ('headers' in current || 'oauth' in current))
+    return conflict('the server has credentials for its current URL')
+  const field = intent === 'set' ? 'url' : toggle
+  const desired = intent === 'set' ? value : (intent === 'enable') === (toggle === 'enabled')
   return { path: [...path, field], value: desired, owned: JSON.stringify({ ...current, [field]: desired }) }
 }
 
 function setting(data: Config, op: Operation, owned: unknown): Decision {
   const { kind, value, mode } = op
   if (kind === 'model' || kind === 'small_model') {
-    if (typeof value !== 'string' || value.length > 96 || !/^[\w.-]+\/[\w./+-]{1,90}$/.test(value))
+    if (typeof value !== 'string' || value.length > 96 || !/^[\w.-]+\/[\w./+:-]{1,90}$/.test(value))
       return 'unsupported'
   } else if (kind === 'default_agent') {
     if (typeof value !== 'string' || !identifier.test(value)) return 'unsupported'
   } else if (kind !== 'autoupdate' || typeof value !== 'boolean') return 'unsupported'
-  const current = data[kind]
-  if (current === value) return 'unchanged'
+  let path: Path = [kind]
+  let current = data[kind]
+  let desired: unknown = value
+  if (kind === 'small_model') ({ path, value: current } = agentModel(data, 'title'))
+  if (kind === 'autoupdate') {
+    ;({ path, value: current } = updatePreference(data))
+    if (path[0] === 'update') desired = value ? 'auto' : 'disable'
+    if (value && /^(true|1)$/i.test(process.env.OPENCODE_DISABLE_AUTOUPDATE ?? ''))
+      return conflict('OPENCODE_DISABLE_AUTOUPDATE turns updates off on this device')
+  }
+  if (kind === 'model') {
+    // An agent's own model beats the default. Report that instead of an edit nobody would notice.
+    const agent = typeof data.default_agent === 'string' ? data.default_agent : 'build'
+    const pinned = agentModel(data, agent)
+    const model = modelReference(pinned.value)
+    if (model && model.id !== value) return conflict(pinned.path.join('.') + ' sets a different model')
+  }
+  const reference = object(current) && modelReference(current)
+  if (current === desired || (reference && !reference.variant && reference.id === desired)) return 'unchanged'
   if (current !== undefined && mode !== 'force' && !(mode === 'managed' && owned === current))
-    return 'conflict'
-  return { path: [kind], value, owned: value }
+    return conflict(DIFFERENT)
+  return { path, value: desired, owned: desired }
 }
 
-export function plan(text: string, op: Operation, state: State): { status: Result; text: string } {
+export function plan(
+  text: string,
+  op: Operation,
+  state: State,
+): { status: Result; text: string; detail?: string } {
   const skip = (status: Result) => ({ text, status })
+  // The Hub contract carries only the status, so keep the reason where the developer can read it.
+  const conflicted = (detail: string) => {
+    const target = op.name ? op.kind + ' ' + op.name : op.kind
+    health.log('warn', 'Fleet did not apply ' + target + ': ' + detail)
+    return { text, status: 'conflict' as const, detail }
+  }
   const data = parseConfig(text)
   const { kind, mode, intent = 'set' } = op
   if (
@@ -145,7 +200,7 @@ export function plan(text: string, op: Operation, state: State): { status: Resul
     return skip('unsupported')
   if (kind === 'diagnostics') return skip('unchanged')
   if (kind === 'rollback') {
-    if (state.backup?.after !== text) return skip('conflict')
+    if (state.backup?.after !== text) return conflicted('the file changed since the last Fleet edit')
     const { before, owned } = state.backup
     state.owned = owned
     delete state.backup
@@ -155,12 +210,14 @@ export function plan(text: string, op: Operation, state: State): { status: Resul
   const decide = kind === 'plugin' ? plugin : kind === 'mcp' ? mcp : setting
   const edit = decide(data, op, state.owned[key])
   if (typeof edit === 'string') return skip(edit)
-  const after = !edit.path.length
+  if ('conflict' in edit) return conflicted(edit.conflict)
+  let after = !edit.path.length
     ? text
     : edit.value === undefined
       ? removeEntry(text, edit.path)
       : applyEdits(text, modify(parserText(text), edit.path, edit.value, {}))
-  if (Buffer.byteLength(after) > 1024 * 1024) return skip('conflict')
+  if (edit.also) after = removeEntry(after, edit.also)
+  if (Buffer.byteLength(after) > 1024 * 1024) return conflicted('the file would exceed 1 MiB')
   parseConfig(after)
   state.backup = { before: text, after, owned: { ...state.owned } }
   if (edit.owned === undefined) delete state.owned[key]

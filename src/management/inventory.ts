@@ -2,50 +2,55 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { health, VERSION } from '../health.js'
 import { globalDirectory, loadConfig } from './config.js'
+import { agentModel, mcpNames, modelReference, object, updatePreference } from './effective.js'
 import type { Config } from './types.js'
 
 function identifier(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[@a-zA-Z0-9_][a-zA-Z0-9_./@+-]{0,95}$/.test(value) &&
-    !/(?:^|[/@])(?:sk-|gh[pousr]_|github_pat_|eyJ|AIza|AKIA|xox[baprs]-)/i.test(value)
+    !/(?:^|[/@:])(?:sk-|gh[pousr]_|github_pat_|eyJ|AIza|AKIA|xox[baprs]-)/i.test(value)
   )
 }
-const names = (value: unknown) =>
-  Object.keys(value ?? {})
+// OpenCode 2 merges its own plural keys with the older singular ones.
+const names = (...groups: unknown[]) =>
+  [...new Set(groups.flatMap((group) => (object(group) ? Object.keys(group) : [])))]
     .filter(identifier)
     .slice(0, 128)
 const version = (v?: string) => (v && /^\d+\.\d+\.\d+[-+.a-zA-Z0-9]{0,30}$/.test(v) ? v : undefined)
 
+// Model IDs may carry a tag such as `:free`. With one, reject `@` so user:pass@host never matches.
 function modelName(value: unknown) {
-  if (identifier(value)) return value
-  if (!value || typeof value !== 'object') return undefined
-  const parts = value as Config
-  if (identifier(parts.providerID) && identifier(parts.model)) {
-    const full = parts.providerID + '/' + parts.model
-    if (identifier(full)) return full
-  }
+  const id = modelReference(value)?.id ?? value
+  if (typeof id !== 'string') return undefined
+  const tagged = /^[\w.-]+\/[\w./+:-]+$/.test(id)
+  return identifier(tagged ? id.replaceAll(':', '/') : id) ? id : undefined
+}
+
+function autoupdate(data: Config) {
+  const { value } = updatePreference(data)
+  if (value === true || value === 'auto') return true
+  if (value === false || value === 'disable') return false
+  return value === 'notify' ? value : undefined
 }
 
 export function sanitized(data: Config) {
-  const plugins = data.plugin ?? data.plugins
-  const permission = data.permission
+  const plugins = [data.plugin, data.plugins].flatMap((list) => (Array.isArray(list) ? list : []))
+  const rules = Array.isArray(data.permissions) && data.permissions.length > 0
+  const permission = rules ? 'custom' : data.permission
   return {
-    plugins: Array.isArray(plugins)
-      ? plugins
-          .map((p) => (Array.isArray(p) ? p[0] : (p?.package ?? p)))
-          .filter(identifier)
-          .filter((p) => /^(@[\w.-]+\/)?[\w-][\w.-]*(@[\w.+-]+)?$/.test(p))
-          .slice(0, 128)
-      : [],
-    providers: names(data.provider ?? data.providers),
-    agents: names(data.agent ?? data.agents),
-    mcp: names(data.mcp),
+    plugins: plugins
+      .map((p) => (Array.isArray(p) ? p[0] : (p?.package ?? p)))
+      .filter(identifier)
+      .filter((p) => /^(@[\w.-]+\/)?[\w-][\w.-]*(@[\w.+-]+)?$/.test(p))
+      .slice(0, 128),
+    providers: names(data.provider, data.providers),
+    agents: names(data.agent, data.mode, data.agents),
+    mcp: mcpNames(data).filter(identifier).slice(0, 128),
     model: modelName(data.model),
     default_agent: identifier(data.default_agent) ? data.default_agent : undefined,
-    small_model: modelName(data.small_model),
-    autoupdate:
-      typeof data.autoupdate === 'boolean' || data.autoupdate === 'notify' ? data.autoupdate : undefined,
+    small_model: modelName(agentModel(data, 'title').value),
+    autoupdate: autoupdate(data),
     permission:
       permission === undefined
         ? undefined

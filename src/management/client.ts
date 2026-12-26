@@ -4,17 +4,35 @@ import type { Work } from './types.js'
 // Only fixed stage labels and numeric HTTP status codes may reach diagnostics.
 export class ManagementError extends Error {}
 
+// Hubs released before model tags were accepted reject the whole check-in over one `x:free` ID.
+function withoutTaggedModels(payload: object) {
+  let changed = false
+  const text = JSON.stringify(payload, (key, value) => {
+    if (!['model', 'small_model'].includes(key) || typeof value !== 'string' || !value.includes(':'))
+      return value
+    changed = true
+    return undefined
+  })
+  return changed ? text : undefined
+}
+
 export function client(origin: string, key: string, signal: AbortSignal) {
-  async function post(endpoint: 'sync' | 'report', payload: object) {
+  let omitTagged = false
+  async function post(endpoint: 'sync' | 'report', payload: object): Promise<Response> {
+    const reduced = withoutTaggedModels(payload)
     const response = await fetch(origin + '/dashboard/api/fleet-management/' + endpoint, {
       method: 'POST',
       redirect: 'error',
       signal: anySignal([signal, AbortSignal.timeout(10000)]),
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: (omitTagged && reduced) || JSON.stringify(payload),
     }).catch(() => {
       throw new ManagementError(endpoint + ' could not reach Hub')
     })
+    if (response.status === 422 && reduced && !omitTagged) {
+      omitTagged = true
+      return post(endpoint, payload)
+    }
     if (!response.ok) throw new ManagementError(endpoint + ' HTTP ' + response.status)
     return response
   }

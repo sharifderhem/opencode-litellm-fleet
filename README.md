@@ -65,6 +65,7 @@ Management checks run at startup. Opening another session in an existing server 
 ### How settings are protected
 
 - **Additive changes** preserve existing values. A managed update can replace a value still matching Fleet's previous edit. An explicit force action can replace a developer's setting.
+- **The effective setting** is what Fleet edits and reports. OpenCode 2 prefers `mcp.servers`, `update` and `agents.title.model` over the older `mcp.<name>`, `autoupdate` and `small_model` keys, so Fleet uses whichever one your file relies on. If something else overrides a change, such as a model set on your default agent, the Hub gets `conflict` and the reason is written to `fleet-notify.log`.
 - **Disable** saves a plugin's entry locally for later restoration. **Remove** drops the entry and leaves the package cache intact. Fleet protects its own package and the automatic MCP connection.
 - **Undo** restores the previous configuration only when the file still matches the Fleet edit. The plugin preserves JSONC comments, checks for concurrent changes and tracks ownership separately for each file.
 - **Inventory only** means the device can report its status but cannot receive edits. Compatible Hubs use this mode for multiple user files, inline configuration or a read-only file. Pending work waits for writable access.
@@ -125,6 +126,7 @@ The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify
 | No provider key | Verify the provider ID and its active key in OpenCode. |
 | Hub discovery failed | Check the provider origin's `/.well-known/fleet-notify` response from the machine running OpenCode. Verify HTTPS connectivity and Hub settings. |
 | Inventory only | Check for multiple configuration files, inline settings and file permissions. |
+| Hub shows a conflict | Look for `Fleet did not apply` in `fleet-notify.log`. |
 | Plugin still on an old version | On OpenCode 2, run `opencode plugin update opencode-litellm-fleet` using the name currently in your config, then restart the host. |
 | MCP tools missing | Check `opencode mcp list` and the permissions assigned to the developer's key. |
 

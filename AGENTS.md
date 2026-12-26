@@ -53,6 +53,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 | `src/refresh.ts` | Self-refresh of the plugin's own stale OpenCode cache entry (locate, plan, purge at exit) |
 | `src/health.ts` | Own version, capability detection, per-feature status, log file, doctor report, npm update check, secret masking |
 | `src/notifications.ts`, `src/config.ts` | V2 feed client / queue; URL + key discovery (`.well-known/fleet-notify`, options, env) |
+| `src/management/effective.ts` | Which config key OpenCode really uses (native 2.x over 1.x). Management edits and inventory must both go through it |
 | `src/rpc.ts`, `src/tui.ts`, `src/legacy-tui.ts` | Terminal UI bridge and dialogs |
 | `test/*.test.mjs`, `test/all.mjs`, `test/setup.mjs` | Unit tests (`setup.mjs` isolates HOME/XDG and disables the update check) |
 | `scripts/verify-features-host.mjs` | Real OpenCode host check for skills/MCP/startup behavior against a fake gateway |
@@ -76,6 +77,11 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   `health.ts` masks known secrets; keep using it for anything written to disk or printed.
 - **Skills Git sources use a batched sparse checkout.** A plain partial clone fetches each file
   lazily (about 25 s for 22 files) and used to time out. Keep it batched.
+- **Management never reports a change that has no effect.** A setting overridden elsewhere is a `conflict`
+  with a logged reason. Recheck the precedence in `effective.ts` against the real binary when OpenCode
+  changes its config format.
+- **Hub contract**: the Hub rejects unknown fields and values it does not know (HTTP 422 loses the whole
+  check-in). Do not add fields to sync/report without a discovery flag from the Hub.
 - **Feed forward-compat**: the plugin ignores feed item types other than `notification`. Any new
   item type (for example a command) must be a deliberate, allowlisted feature, never remote code.
 
