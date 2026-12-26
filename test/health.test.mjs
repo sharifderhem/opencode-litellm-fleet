@@ -141,7 +141,7 @@ test('V2 status: provider without apiKey is skipped; secrets never reach the rep
   const stop = startFeatures(v2ctx([{ id: 'litellm', settings: { baseURL: gateway.baseURL } }]))
   try {
     await until(() => h.statuses.has('mcp'), 'mcp status')
-    assert.match(h.statuses.get('mcp').status, /^skipped:no apiKey/)
+    assert.match(h.statuses.get('mcp').status, /^skipped:provider "litellm" found but no key yet \(retrying\)/)
   } finally { await stop() }
 })
 

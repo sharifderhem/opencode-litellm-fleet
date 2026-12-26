@@ -10,6 +10,26 @@ function origin(value: unknown): string | undefined {
   } catch { return undefined }
 }
 
+type Provider = Awaited<ReturnType<Plugin.Context["provider"]["list"]>>["data"][number]
+
+/** The key OpenCode holds for one provider. OpenCode 2.6.6 leaves integrationID empty for providers defined in a
+ * config file, although a saved (or environment) credential is stored under the provider's own ID. */
+export async function providerKey(ctx: Plugin.Context, provider: Provider): Promise<string | undefined> {
+  const value = provider.settings?.apiKey
+  const configured = typeof value === "string" && value.trim() ? value : undefined
+  if (typeof ctx.integration?.connection?.active !== "function") return configured
+  try {
+    // OpenCode itself prefers a saved credential over a key in the config. Use the same one, so the Hub sees one user.
+    const connection = await ctx.integration.connection.active(provider.integrationID ?? provider.id)
+    const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined
+    if (credential?.type === "key" && credential.key.trim()) return credential.key
+  } catch (error) {
+    // Hosts may reject an ID that is not an integration. That must not disable a configured key.
+    if (provider.integrationID || !configured) throw error
+  }
+  return configured
+}
+
 type Discovery = { feed_url?: unknown; management?: unknown; config_access?: unknown; fleet_package?: unknown }
 
 // Share only the startup discovery request. Each feature selects its own credentials.
@@ -65,13 +85,6 @@ export async function resolveConfig(ctx: Plugin.Context, discover = startupDisco
   }
   if (typeof url !== "string" || !origin(url)) return undefined
   let apiKey = process.env.FLEET_NOTIFY_API_KEY
-  if (!apiKey && selected) {
-    if (selected.integrationID) {
-      const connection = await ctx.integration.connection.active(selected.integrationID)
-      const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined
-      if (credential?.type === "key") apiKey = credential.key
-    }
-    if (!apiKey && typeof selected.settings?.apiKey === "string") apiKey = selected.settings.apiKey
-  }
+  if (!apiKey && selected) apiKey = await providerKey(ctx, selected)
   return apiKey ? { url: url.replace(/\/+$/, ""), apiKey } : undefined
 }

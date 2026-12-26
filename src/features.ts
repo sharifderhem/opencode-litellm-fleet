@@ -1,5 +1,6 @@
 import type { Plugin } from '@opencode/plugin'
-import { enrichModel, gatewayGet, retryDelayMs, modelMetadata, selectProvider, type Gateway, type ModelMetadata } from './gateway.js'
+import { enrichModel, gatewayGet, missingKey, retryDelayMs, modelMetadata, selectProvider, type Gateway, type ModelMetadata } from './gateway.js'
+import { providerKey } from './config.js'
 import { MCP_NAME, remoteMcpConfig, sameMcpConfig, type RemoteMcpConfig } from './mcp.js'
 import { syncSkills } from './skills.js'
 import { detectV2Capabilities, errorText, gitAvailable, health, type Feature } from './health.js'
@@ -16,6 +17,7 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
   let mcpCollision = false
   let pending: Promise<void> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
+  let attempt = 0
   // Features that need no further work in this process (synced once, or nothing can be done).
   const done = new Set<Feature>()
   let complete = false
@@ -35,15 +37,9 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
       const selected = selectProvider(providers.map(p => ({ id: p.id, baseURL: p.settings?.baseURL, apiKey: p.settings?.apiKey })), options)
       if (!selected) return skipAll(typeof options.provider === 'string' ? `no provider matched options.provider "${options.provider}" with a valid baseURL` : 'no provider matched (need a provider named "litellm" or options.provider)')
       const provider = providers.find(p => p.id === selected.id)!
-      let apiKey: unknown = selected.apiKey
-      try {
-        if (provider.integrationID && health.caps['integration.connection']) {
-          const connection = await ctx.integration.connection.active(provider.integrationID)
-          const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined
-          if (credential?.type === 'key') apiKey = credential.key
-        }
-      } catch (error) { return skipAll(`could not read key integration (${errorText(error)})`) }
-      if (typeof apiKey !== 'string' || !apiKey) return skipAll(`no apiKey for provider "${selected.id}"`)
+      let apiKey: string | undefined
+      try { apiKey = await providerKey(ctx, provider) } catch (error) { return skipAll(`could not read key integration (${errorText(error)})`) }
+      if (!apiKey) return skipAll(missingKey(selected.id, provider.settings?.apiKey, attempt))
       health.addSecret(apiKey)
       const gateway: Gateway = { providerID: selected.id, baseURL: selected.baseURL as string, apiKey }
       await Promise.allSettled([
@@ -126,7 +122,6 @@ export function startFeatures(ctx: Plugin.Context): () => Promise<void> {
     })().catch(error => { health.log('warn', `refresh failed: ${errorText(error)}`) /* Registries can be unavailable during host setup. */ }).finally(() => { pending = undefined })
     return pending
   }
-  let attempt = 0
   const run = async () => {
     await refresh()
     if (complete || abort.signal.aborted) return

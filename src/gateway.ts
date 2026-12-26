@@ -109,3 +109,9 @@ const RETRY_SECONDS = [1, 1, 1, 1, 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600]
 export function retryDelayMs(attempt: number): number {
   return RETRY_SECONDS[Math.min(attempt, RETRY_SECONDS.length - 1)] * 1000
 }
+
+/** Startup timing (the host may still be loading credentials) reads differently from a key that is really missing. */
+export function missingKey(providerID: string, configured: unknown, attempt: number): string {
+  if (configured === '') return `no provider key: the one configured for "${providerID}" is empty (check its environment variable, then restart)`
+  return attempt < 7 ? `provider "${providerID}" found but no key yet (retrying)` : `no provider key for "${providerID}" after repeated checks (connect the provider or set its key; still rechecking, at most hourly)`
+}
