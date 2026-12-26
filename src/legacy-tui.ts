@@ -59,7 +59,14 @@ async function readPendingDialogs(): Promise<DialogItem[]> {
   }
 }
 
-async function showNext(api: TuiPluginApi, item: DialogItem, onDone: (acked: boolean) => void) {
+async function showNext(api: TuiPluginApi, item: DialogItem, done: (acked: boolean) => void) {
+  // Clearing the dialog also runs its close handler. Only the first answer counts, so answer before clearing.
+  let answered = false
+  const onDone = (acked: boolean) => {
+    if (answered) return
+    answered = true
+    done(acked)
+  }
   // One dialog at a time; onDone(true) means the user pressed confirm.
   // The host's dialog functions create the component themselves, so no copy of solid-js is needed here.
   const title = `${item.title}${item.requires_ack ? " — acknowledgement required" : ""}`
@@ -70,12 +77,12 @@ async function showNext(api: TuiPluginApi, item: DialogItem, onDone: (acked: boo
           title,
           message: item.body,
           onConfirm: () => {
-            api.ui.dialog.clear()
             onDone(true)
+            api.ui.dialog.clear()
           },
           onCancel: () => {
-            api.ui.dialog.clear()
             onDone(false)
+            api.ui.dialog.clear()
           },
         }),
       () => onDone(false),
@@ -87,8 +94,8 @@ async function showNext(api: TuiPluginApi, item: DialogItem, onDone: (acked: boo
           title,
           message: item.body,
           onConfirm: () => {
-            api.ui.dialog.clear()
             onDone(false)
+            api.ui.dialog.clear()
           },
         }),
       () => onDone(false),
