@@ -47,7 +47,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 | `src/index.ts` | V2 entry: setup, `/fleet-doctor`, `/fleet-ack`, wires notifications + features + update check |
 | `src/legacy.ts` | V1 notifications (toast, session inject, ack tool, state file, polling); also holds the V1 server entry |
 | `src/features.ts` / `src/legacy-features.ts` | Skills + MCP + model metadata sync, V2 / V1 |
-| `src/gateway.ts` | Provider selection (`selectProvider`), authenticated gateway GET, `model/info` parsing, `retryDelayMs`, `anySignal` |
+| `src/gateway.ts` | Provider selection (`selectProvider`), authenticated gateway GET, `model/info` parsing, `retryDelayMs`, `withTimeout` |
 | `src/skills.ts` | Catalog fetch, zip/git download, safe extraction, ownership state (`.fleet-state.json`), locking |
 | `src/mcp.ts` | The `fleet-litellm` entry shape (`MCP_NAME`, `remoteMcpConfig`, `sameMcpConfig`) |
 | `src/refresh.ts` | Self-refresh of the plugin's own stale OpenCode cache entry (locate, plan, purge at exit) |
@@ -104,7 +104,8 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 - **State paths**: logs and doctor report use `$XDG_STATE_HOME` (Windows `%LOCALAPPDATA%`); the V1
   notification state file is still hard-coded to `~/.local/state/opencode-fleet-notify/` on all
   platforms (moving it would re-notify users).
-- `engines` says Node `>=18`, but older Node lacks `AbortSignal.any`; `anySignal` is the fallback.
+- Do not combine signals with `AbortSignal.any([signal, AbortSignal.timeout(ms)])`: on Node 20 that
+  timeout was observed never to fire. Use `withTimeout` and read the response body inside it.
   Not tested on Node below 20.3.
 - Real-host checks need `OPENCODE_BINARY=/path/to/opencode`. `verify-features-host.mjs` needs `openssl`
   and takes about a minute (it waits to prove nothing re-syncs). `--legacy` runs need an OpenCode 1.x binary

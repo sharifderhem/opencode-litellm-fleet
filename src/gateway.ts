@@ -46,24 +46,24 @@ export async function readBytes(response: Response, max: number): Promise<Uint8A
   return bytes
 }
 
-/** AbortSignal.any needs Node 20.3+; fall back to manual linking on older runtimes. */
-export function anySignal(signals: AbortSignal[]): AbortSignal {
-  const native = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any
-  if (typeof native === 'function') return native.call(AbortSignal, signals)
+/** Runs `run` with one signal that aborts on the parent signal or after `ms`. Response bodies must be read inside `run`.
+ * AbortSignal.any([..., AbortSignal.timeout()]) is not used: on Node 20 the combined timeout never fired. */
+export async function withTimeout<T>(ms: number, parent: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController()
-  for (const signal of signals) {
-    if (signal.aborted) { controller.abort(signal.reason); break }
-    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
-  }
-  return controller.signal
+  const abort = () => controller.abort(parent?.reason)
+  if (parent?.aborted) abort()
+  else parent?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms)
+  try { return await run(controller.signal) } finally { clearTimeout(timer); parent?.removeEventListener('abort', abort) }
 }
 
-export async function gatewayGet(gateway: Gateway, route: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(gatewayURL(gateway.baseURL, route), {
-    headers: { Authorization: `Bearer ${gateway.apiKey}`, Accept: 'application/json' },
-    redirect: 'error', signal: signal ? anySignal([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+export async function gatewayGet(gateway: Gateway, route: string, signal?: AbortSignal, timeoutMs = 15_000): Promise<unknown> {
+  return withTimeout(timeoutMs, signal, async linked => {
+    const response = await fetch(gatewayURL(gateway.baseURL, route), {
+      headers: { Authorization: `Bearer ${gateway.apiKey}`, Accept: 'application/json' }, redirect: 'error', signal: linked,
+    })
+    return JSON.parse(new TextDecoder().decode(await readBytes(response, 4 * 1024 * 1024)))
   })
-  return JSON.parse(new TextDecoder().decode(await readBytes(response, 4 * 1024 * 1024)))
 }
 
 export type ModelMetadata = { input?: number; output?: number; read?: number; write?: number; context?: number; outputLimit?: number }

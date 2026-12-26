@@ -1,26 +1,38 @@
-import { anySignal, readBytes } from '../gateway.js'
+import { readBytes, withTimeout } from '../gateway.js'
 import type { Work } from './types.js'
 
 // Only fixed stage labels and numeric HTTP status codes may reach diagnostics.
-export class ManagementError extends Error {}
+export class ManagementError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message)
+  }
+}
 
 export function client(origin: string, key: string, signal: AbortSignal) {
-  async function post(endpoint: 'sync' | 'report', payload: object) {
-    const response = await fetch(origin + '/dashboard/api/fleet-management/' + endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      signal: anySignal([signal, AbortSignal.timeout(10000)]),
-      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }).catch(() => {
-      throw new ManagementError(endpoint + ' could not reach Hub')
+  const post = <T>(
+    endpoint: 'sync' | 'report',
+    payload: object,
+    read: (response: Response) => Promise<T>,
+  ) =>
+    withTimeout(10000, signal, async (linked) => {
+      const response = await fetch(origin + '/dashboard/api/fleet-management/' + endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        signal: linked,
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {
+        throw new ManagementError(endpoint + ' could not reach Hub')
+      })
+      if (!response.ok) throw new ManagementError(endpoint + ' HTTP ' + response.status, response.status)
+      return read(response)
     })
-    if (!response.ok) throw new ManagementError(endpoint + ' HTTP ' + response.status)
-    return response
-  }
   return {
     async sync(payload: object): Promise<Work[]> {
-      const bytes = await readBytes(await post('sync', payload), 256 * 1024)
+      const bytes = await post('sync', payload, (response) => readBytes(response, 256 * 1024))
       const { actions } = JSON.parse(new TextDecoder().decode(bytes)) as { actions: Work[] }
       const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
       if (
@@ -40,7 +52,7 @@ export function client(origin: string, key: string, signal: AbortSignal) {
       return actions
     },
     async report(payload: object) {
-      await post('report', payload)
+      await post('report', payload, async () => {})
     },
   }
 }

@@ -5,7 +5,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 
 import { dirname, join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { unzipSync } from 'fflate'
-import { gatewayGet, gatewayURL, readBytes, type Gateway } from './gateway.js'
+import { gatewayGet, gatewayURL, readBytes, withTimeout, type Gateway } from './gateway.js'
 
 const run = promisify(execFile)
 const MAX_BYTES = 16 * 1024 * 1024
@@ -67,9 +67,8 @@ export function unpackZip(bytes: Uint8Array): Files {
 export async function downloadSource(entry: Entry, signal?: AbortSignal): Promise<Files> {
   const source = entry.source
   if (source.source === 'archive') {
-    const response = await fetch(sourceURL(source.url ?? ''), { redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) })
     // Deliberately no gateway Authorization, even when the source host matches.
-    const bytes = await readBytes(response, MAX_BYTES)
+    const bytes = await withTimeout(30_000, signal, async linked => readBytes(await fetch(sourceURL(source.url ?? ''), { redirect: 'error', signal: linked }), MAX_BYTES))
     if (source.sha256 && (!/^[a-f0-9]{64}$/i.test(source.sha256) || hash(bytes) !== source.sha256.toLowerCase())) throw new Error('Archive digest mismatch')
     return unpackZip(bytes)
   }

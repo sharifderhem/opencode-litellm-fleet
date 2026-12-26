@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Health, VERSION, isNewer, maskSecrets, stateDir, logFile, updateAdvice, checkForUpdate, detectV1Capabilities, detectV2Capabilities, LOG_CAP_BYTES } from '../src/health.ts'
-import { anySignal, retryDelayMs } from '../src/gateway.ts'
+import { withTimeout, retryDelayMs } from '../src/gateway.ts'
 import { legacyFeatures, withLegacyFeatures } from '../src/legacy-features.ts'
 import { startFeatures } from '../src/features.ts'
 import plugin from '../src/index.ts'
@@ -97,15 +97,17 @@ test('Capability detection feature-tests APIs, not versions', () => {
   assert.equal(detectV1Capabilities({})['tui.showToast'], false)
 })
 
-test('AbortSignal.any fallback links signals when the runtime lacks it', () => {
-  const native = AbortSignal.any
-  try {
-    AbortSignal.any = undefined
-    const a = new AbortController(), b = new AbortController()
-    const linked = anySignal([a.signal, b.signal]); assert.equal(linked.aborted, false)
-    b.abort(); assert.equal(linked.aborted, true)
-    const pre = new AbortController(); pre.abort(); assert.equal(anySignal([pre.signal]).aborted, true)
-  } finally { AbortSignal.any = native }
+test('withTimeout aborts on its own deadline or the parent signal, and cleans up', async () => {
+  const never = signal => new Promise((_, reject) => { if (signal.aborted) reject(signal.reason); signal.addEventListener('abort', () => reject(signal.reason)) })
+  const parent = new AbortController()
+  await assert.rejects(withTimeout(20, parent.signal, never), { name: 'TimeoutError' })
+  const pending = withTimeout(60_000, parent.signal, never)
+  parent.abort(new Error('disposed'))
+  await assert.rejects(pending, /disposed/)
+  await assert.rejects(withTimeout(60_000, parent.signal, never), /disposed/)
+  let seen
+  assert.equal(await withTimeout(10, undefined, async signal => { seen = signal; return 'value' }), 'value')
+  await sleep(30); assert.equal(seen.aborted, false)
 })
 
 // ---- V2 feature status matrix ----
