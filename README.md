@@ -60,7 +60,7 @@ Fleet Management is off by default on the Hub. Enable it only for a trusted admi
 3. Choose an action, such as installing an npm plugin at an exact version, adding an HTTPS MCP server, or setting the default model, small model, default agent or OpenCode auto-update preference. Review the targets and changes before submitting.
 4. On the next OpenCode startup, the device checks for work, applies supported changes and reports the result. A saved plugin entry takes effect when OpenCode next loads the configuration. Check runtime inventory to confirm the package loaded.
 
-Management checks run at startup. Opening another session in an existing server does not trigger a check. Actions are restricted to supported settings. Arbitrary shell commands, Git packages, local package paths and floating versions are excluded from managed installations.
+Management checks run at startup. If the provider, its key or the Hub is not ready yet, the plugin retries with increasing delays (at most hourly) until the first successful check-in, then stops. It does not retry when the Hub rejects the key, does not offer management, or management is disabled locally. Opening another session in an existing server does not trigger a check. Actions are restricted to supported settings. Arbitrary shell commands, Git packages, local package paths and floating versions are excluded from managed installations.
 
 ### How settings are protected
 
@@ -122,7 +122,9 @@ The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify
 | Symptom | What to check |
 | --- | --- |
 | Device missing from Fleet | Fully restart the host. Run `/fleet-doctor` and check the loaded package, v2 mode and management line. Verify the Fleet entry and HTTPS provider are in user settings. |
-| No provider key | Verify the provider ID and its active key in OpenCode. |
+| Provider found but no key yet | OpenCode is still loading or the provider was never connected. The plugin keeps retrying. |
+| No provider key | Connect the provider in OpenCode or set its key. If the key comes from an environment variable, check that OpenCode is started with it. |
+| Management: HTTP 401 or 403 | The Hub rejected the key or management is off. Fix access, then restart OpenCode. |
 | Hub discovery failed | Check the provider origin's `/.well-known/fleet-notify` response from the machine running OpenCode. Verify HTTPS connectivity and Hub settings. |
 | Inventory only | Check for multiple configuration files, inline settings and file permissions. |
 | Plugin still on an old version | On OpenCode 2, run `opencode plugin update opencode-litellm-fleet` using the name currently in your config, then restart the host. |

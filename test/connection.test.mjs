@@ -89,6 +89,12 @@ test('status text separates a key that is still loading from one that is missing
   assert.match(missingKey('litellm', '', 0), /is empty .*restart/)
 })
 
+// ---- Startup check-in ----
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+const { runManagement } = await import('../src/management/index.ts')
+
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(check, ms = 8000) {
   for (const end = Date.now() + ms; Date.now() < end; await pause(10)) {
@@ -97,3 +103,139 @@ async function until(check, ms = 8000) {
   }
   assert.fail('timed out: ' + check)
 }
+
+let profiles = 0
+/** Fresh user profile, fake Hub and one plugin instance per call to start(). */
+async function managed(t, settings = {}) {
+  const root = join(testRoot, 'managed-' + profiles++)
+  const old = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  process.env.XDG_CONFIG_HOME = join(root, 'config')
+  process.env.XDG_STATE_HOME = join(root, 'state')
+  health.e = {} // Other test files point the shared instance at their own directories.
+  health.statuses.clear()
+  const file = join(root, 'config', 'opencode', 'opencode.json')
+  const initial = JSON.stringify({
+    plugin: ['opencode-litellm-fleet@latest', ...(settings.plugins ?? [])],
+    provider: { litellm: { options: { baseURL: 'https://hub.test/api' } } },
+  })
+  await mkdir(join(root, 'config', 'opencode'), { recursive: true })
+  await writeFile(file, initial)
+  const hub = { status: {}, actions: () => [], calls: [], discovery: { management: 'v1', config_access: true } }
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const endpoint = String(url).split('/').at(-1)
+    const body = init.body ? JSON.parse(init.body) : undefined
+    hub.calls.push({ endpoint, body, key: init.headers?.Authorization })
+    const status = hub.status[endpoint]
+    if (status) return new Response('{}', { status })
+    if (endpoint === 'fleet-notify') return Response.json(hub.discovery)
+    if (endpoint === 'sync') return Response.json({ actions: hub.actions() })
+    return new Response(null, { status: 204 })
+  })
+  const provider = { id: 'litellm', settings: { baseURL: 'https://hub.test/api', apiKey: 'first-key' } }
+  const ctx = { options: {}, location: { directory: root }, provider: { list: async () => ({ data: [provider] }) } }
+  const stops = []
+  const start = () => {
+    const abort = new AbortController()
+    const { discover = async (origin) => {
+      const res = await fetch(origin + '/.well-known/fleet-notify', {})
+      if (!res.ok) throw Error('unavailable')
+      return res.json()
+    } } = settings
+    const done = runManagement(ctx, discover, abort.signal)
+    const stop = async () => { abort.abort(); await done }
+    stops.push(stop)
+    return { done, stop }
+  }
+  t.after(async () => {
+    for (const stop of stops) await stop()
+    Object.assign(process.env, old)
+  })
+  const count = (endpoint) => hub.calls.filter((c) => c.endpoint === endpoint).length
+  const last = (endpoint) => hub.calls.filter((c) => c.endpoint === endpoint).at(-1)?.body
+  const read = async () => JSON.parse(await readFile(file, 'utf8'))
+  const states = join(stateDir(), 'management')
+  return { root, file, initial, hub, provider, ctx, start, count, last, read, states }
+}
+const status = () => health.statuses.get('management')
+const work = (operation, recurring = false) => ({
+  id: randomUUID(),
+  recurring,
+  operation: { intent: 'set', mode: 'additive', ...operation },
+})
+
+test('a key that appears after startup still leads to one check-in, then silence', async (t) => {
+  const m = await managed(t)
+  delete m.provider.settings.apiKey
+  const { done } = m.start()
+  await until(() => /found but no key yet \(retrying\)/.test(status()?.status))
+  assert.equal(m.count('sync'), 0)
+  m.provider.settings.apiKey = 'late-key'
+  await done
+  assert.equal(status().status, 'ok')
+  await pause(1300)
+  assert.equal(m.count('sync'), 1)
+})
+
+test('discovery and sync outages are retried until the first successful check-in', async (t) => {
+  const m = await managed(t)
+  m.hub.status = { 'fleet-notify': 503, sync: 502 }
+  const { done } = m.start()
+  await until(() => status()?.status === 'failed:Hub discovery failed')
+  assert.equal(status().note, 'retrying')
+  delete m.hub.status['fleet-notify']
+  await until(() => status()?.status === 'failed:sync HTTP 502')
+  delete m.hub.status.sync
+  await done
+  assert.equal(status().status, 'ok')
+})
+
+test('a rejected key, an unadvertised Hub, an opt-out and disposal all end the retries', async (t) => {
+  for (const code of [401, 403]) {
+    const m = await managed(t)
+    m.hub.status.sync = code
+    await m.start().done
+    assert.equal(status().status, 'failed:sync HTTP ' + code)
+    assert.equal(m.count('sync'), 1)
+    t.mock.restoreAll()
+  }
+  const m = await managed(t)
+  m.hub.discovery = {}
+  await m.start().done
+  assert.equal(status().status, 'skipped:not advertised')
+  m.ctx.options.management = false
+  await m.start().done
+  assert.equal(status().status, 'skipped:disabled locally')
+  assert.equal(m.count('sync'), 0)
+  m.ctx.options = {}
+  m.hub.discovery = { management: 'v1' }
+  m.hub.status.sync = 503
+  const run = m.start()
+  await until(() => m.count('sync') === 1)
+  await run.stop()
+  await pause(400)
+  assert.equal(m.count('sync'), 1)
+})
+
+test('a retry after a lost report never applies work twice', async (t) => {
+  const m = await managed(t)
+  const policy = { kind: 'plugin', name: 'policy', value: '1.0.0' }
+  const undo = work({ kind: 'rollback' })
+  // The real Hub issues a new ID for a policy on every sync.
+  m.hub.actions = () => [work(policy, true), undo]
+  m.hub.status.report = 503
+  const { done } = m.start()
+  await until(() => m.count('report') === 1)
+  assert.deepEqual(await m.read(), JSON.parse(m.initial)) // Policy applied, then undone.
+  delete m.hub.status.report
+  await done
+  assert.equal(m.count('sync'), 2)
+  assert.deepEqual(await m.read(), JSON.parse(m.initial))
+  assert.deepEqual(m.last('report').results.map((r) => r.status), ['restart_required', 'restart_required'])
+})
+
+test('two project directories starting together produce one check-in', async (t) => {
+  const m = await managed(t)
+  await Promise.all([m.start().done, m.start().done])
+  assert.equal(m.count('sync'), 1)
+  assert.equal(status().status, 'ok')
+})

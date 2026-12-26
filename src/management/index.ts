@@ -4,12 +4,16 @@ import { mkdir, readFile, rmdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { locateCacheEntry } from '../refresh.js'
-import { FLEET_NAME, LEGACY_NAME, PACKAGE_NAME, health, stateDir } from '../health.js'
+import { providerKey } from '../config.js'
+import { missingKey, retryDelayMs } from '../gateway.js'
+import { FLEET_NAME, LEGACY_NAME, PACKAGE_NAME, health, stateDir, type FeatureStatus } from '../health.js'
 import { plan } from './actions.js'
 import { client, ManagementError } from './client.js'
 import { atomic, parseConfig, renamedFleet, resolveUserConfig } from './config.js'
 import { inventory, runtimeInventory } from './inventory.js'
-import type { State } from './types.js'
+import type { Result, State, Work } from './types.js'
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 async function loadState(path: string): Promise<State> {
   try {
@@ -22,6 +26,17 @@ async function loadState(path: string): Promise<State> {
   }
 }
 
+// One startup and its retries. `handled` keeps a retry from applying work twice, for example when only the
+// report was lost. The Hub gives a recurring policy a new ID on every sync, so that is recognized by content.
+type Run = { attempt: number; started: number; handled: Map<string, Result> }
+const singleRun = (): Run => ({ attempt: 0, started: Infinity, handled: new Map() })
+// Two project directories in one host start two runs. The one that waited for the other has nothing left to do.
+const checkedIn = new Map<string, number>()
+
+// Returns whether startup work is over (true) or should be retried (false).
+const finish = (status: FeatureStatus, note?: string) => (health.set('management', status, note), true)
+const again = (status: FeatureStatus, note?: string) => (health.set('management', status, note), false)
+
 // Startup only. Keep device IDs and local backups scoped to the credential and Hub.
 async function manage(
   origin: string,
@@ -30,13 +45,12 @@ async function manage(
   signal: AbortSignal,
   supportsAccess: boolean,
   migrate: boolean,
-) {
+  run: Run,
+): Promise<boolean> {
   const root = join(stateDir(), 'management')
-  if (!isAbsolute(root)) return health.set('management', 'skipped:invalid state directory')
+  if (!isAbsolute(root)) return finish('skipped:invalid state directory')
   const lock = join(root, 'running')
-  const id = createHash('sha256')
-    .update(origin + '\0' + key)
-    .digest('hex')
+  const id = digest(origin + '\0' + key)
   const path = join(root, id + '.json')
   const save = (state: State) => atomic(path, JSON.stringify(state))
   await mkdir(root, { recursive: true, mode: 0o700 })
@@ -45,11 +59,12 @@ async function manage(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
     if (Date.now() - (await stat(lock)).mtimeMs < 120000)
-      return health.set('management', 'skipped:sync running')
+      return again('skipped:sync running', 'retrying')
     await rmdir(lock)
     await mkdir(lock)
   }
   try {
+    if ((checkedIn.get(path) ?? 0) > run.started) return finish('ok', 'checked in from another project directory')
     const resolveSource = () =>
       resolveUserConfig(ctx.location, origin, String(ctx.options?.provider ?? 'litellm'))
     const source = await resolveSource().catch((error) => {
@@ -64,20 +79,19 @@ async function manage(
       throw new ManagementError(known.includes(error?.message) ? error.message : 'cannot read user config')
     })
     if (!source)
-      return health.set(
-        'management',
+      return again(
         'skipped:user provider not verified',
         'check Fleet and the HTTPS provider in user settings',
       )
     const config = source.file
     if (!config && !supportsAccess)
-      return health.set('management', 'skipped:Hub lacks inventory-only support')
+      return again('skipped:Hub lacks inventory-only support')
     const api = client(origin, key, signal)
     let state = await loadState(path)
     let text = config?.text
     if (config) {
       // One device per credential, but never transfer ownership or undo data to a different file.
-      const target = createHash('sha256').update(config.path).digest('hex')
+      const target = digest(config.path)
       if (state.target !== target) {
         if (state.target || source.mode !== 'standard') {
           // Preserve disabled component settings for a later return to this file.
@@ -113,14 +127,24 @@ async function manage(
       },
     })
     const actions = await api.sync(await payload())
+    // Recognize work per device and file: the key or the user's configuration may change between attempts.
+    const handledKey = ({ id, operation, recurring }: Work) =>
+      [state.device, state.target, recurring ? JSON.stringify(operation) : id].join()
     const device = 'device ' + state.device.slice(0, 8)
-    if (!config || text === undefined)
-      return health.set('management', 'ok', device + ', inventory only: ' + source.mode)
+    if (!config || text === undefined) {
+      checkedIn.set(path, performance.now())
+      return finish('ok', device + ', inventory only: ' + source.mode)
+    }
     const results = []
     let writeFailed = false
     for (const action of actions) {
       signal.throwIfAborted()
       const { id, operation, recurring } = action
+      const previous = run.handled.get(handledKey(action))
+      if (previous) {
+        results.push({ id, status: previous })
+        continue
+      }
       if (state.completed[id]) {
         results.push({ id, status: state.completed[id] })
         continue
@@ -145,10 +169,12 @@ async function manage(
         if (!recurring || change.status === 'updated' || change.status === 'restart_required')
           await save(next)
         state = next
+        run.handled.set(handledKey(action), change.status)
         results.push({ id, status: change.status })
       } catch {
         // A simultaneous local edit invalidates the remaining plans. Never upload the raw error.
         writeFailed = true
+        run.handled.set(handledKey(action), 'failed')
         results.push({ id, status: 'failed' })
       }
     }
@@ -192,74 +218,87 @@ async function manage(
         )
       }
     }
-    health.set(
-      'management',
+    checkedIn.set(path, performance.now())
+    return finish(
       writeFailed ? 'failed:configuration write stopped' : 'ok',
       device + ', ' + source.mode + ' config, ' + results.length + ' operations checked',
     )
   } finally {
-    await rmdir(lock)
+    // Another process may have taken over a lock it considered stale. That must not undo a finished check-in.
+    await rmdir(lock).catch(() => {})
   }
 }
 
+// One check-in attempt. Resolves to true when nothing is left to do in this process.
 export async function startManagement(
   ctx: import('@opencode/plugin').Plugin.Context,
   discover: (
     origin: string,
   ) => Promise<{ management?: unknown; config_access?: unknown; fleet_package?: unknown }>,
   signal: AbortSignal,
-) {
-  if (ctx.options?.management === false) return health.set('management', 'skipped:disabled locally')
-  // OpenCode can invoke setup before its provider registry is populated.
-  const lookup = async () =>
-    (
-      await ctx.provider.list().catch(() => {
-        throw new ManagementError('provider lookup failed')
-      })
-    ).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
-  let provider = await lookup()
-  for (const ms of [250, 750, 2000, 4000]) {
-    if (provider?.settings?.baseURL) break
-    await delay(ms, undefined, { signal, ref: false })
-    provider = await lookup()
-  }
+  run: Run = singleRun(),
+): Promise<boolean> {
+  if (ctx.options?.management === false) return finish('skipped:disabled locally')
+  const provider = (
+    await ctx.provider.list().catch(() => {
+      throw new ManagementError('provider lookup failed')
+    })
+  ).data.find((p) => p.id === (ctx.options?.provider ?? 'litellm'))
   const base = provider?.settings?.baseURL
-  if (!provider) return health.set('management', 'skipped:provider not found', 'check the Fleet provider ID')
+  if (!provider) return again('skipped:provider not found', 'check the Fleet provider ID; retrying')
   if (typeof base !== 'string' || !base.startsWith('https://'))
-    return health.set('management', 'skipped:no HTTPS provider')
+    return again('skipped:no HTTPS provider')
   const origin = new URL(base).origin
   const discovery = await discover(origin).catch(() => {
     throw new ManagementError('Hub discovery failed')
   })
-  if (discovery.management !== 'v1') return health.set('management', 'skipped:not advertised')
+  if (discovery.management !== 'v1') return finish('skipped:not advertised')
   signal.throwIfAborted()
-  let key = provider.settings?.apiKey
-  if (provider.integrationID) {
-    try {
-      const connection = await ctx.integration.connection.active(provider.integrationID)
-      const credential = connection && (await ctx.integration.connection.resolve(connection))
-      if (credential?.type === 'key') key = credential.key
-    } catch {
-      throw new ManagementError('provider credential lookup failed')
-    }
-  }
-  if (typeof key !== 'string' || !key.trim() || key.includes('{'))
-    return health.set('management', 'skipped:no provider key')
-  await manage(
+  const key = await providerKey(ctx, provider).catch(() => {
+    throw new ManagementError('provider credential lookup failed')
+  })
+  if (!key || key.includes('{'))
+    return again(`skipped:${missingKey(provider.id, provider.settings?.apiKey, run.attempt)}`)
+  return manage(
     origin,
     key,
     ctx,
     signal,
     discovery.config_access === true,
     discovery.fleet_package === FLEET_NAME,
+    run,
   )
 }
 
-export function managementFailure(error: unknown) {
+// OpenCode can invoke setup before its provider registry and credentials are ready, and the Hub can be
+// briefly unreachable. Retry until the first successful check-in; nothing polls after that.
+export async function runManagement(
+  ctx: Parameters<typeof startManagement>[0],
+  discover: Parameters<typeof startManagement>[1],
+  signal: AbortSignal,
+) {
+  const run = { ...singleRun(), started: performance.now() }
+  for (; !signal.aborted; run.attempt++) {
+    try {
+      if (await startManagement(ctx, discover, signal, run)) return
+    } catch (error) {
+      if (signal.aborted) return
+      // The Hub answered: this key is not accepted, or management is off.
+      const rejected = error instanceof ManagementError && [401, 403].includes(error.status ?? 0)
+      managementFailure(error, rejected ? 'not retried; restart OpenCode after access is fixed' : 'retrying')
+      if (rejected) return
+    }
+    const ms = run.attempt ? retryDelayMs(run.attempt - 1) : 250
+    await delay(ms, undefined, { signal, ref: false }).catch(() => {})
+  }
+}
+
+export function managementFailure(error: unknown, note?: string) {
   // Provider exceptions and network responses may contain secrets. Never include their text.
   health.set(
     'management',
     error instanceof ManagementError ? `failed:${error.message}` : 'failed:startup sync failed',
+    note,
   )
 }
 
