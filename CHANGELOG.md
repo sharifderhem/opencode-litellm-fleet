@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.0
+
+- Apply MCP, update and small model changes where OpenCode 2 reads them
+  (`mcp.servers`, `update`, `agents.title.model`). Older keys still work.
+- Report `conflict`, with the reason in fleet-notify.log, when another setting
+  overrides a change. This includes a model set on the default agent.
+- Inventory lists MCP servers, update preference, small model and permissions by
+  their effective value. Symlinked or hard-linked configuration checks in as
+  inventory-only. Model IDs with a tag such as `provider/model:free` are accepted.
+- Management check-in retries until it first succeeds, so a late key or a brief
+  Hub outage no longer needs a restart. Retries never apply an action twice, and
+  nothing polls after success.
+- Find keys saved in OpenCode's credential store for providers defined in a config
+  file. A saved key takes priority over one in the config, as in OpenCode itself.
+- OpenCode 1: send the Hub only the selected provider's key. Earlier versions could
+  send another provider's saved credential. Discovered feeds must be on the
+  provider's own origin. A slow Hub delays startup by about 3 seconds at most.
+- Request timeouts work on Node 20. An unreadable management state file is moved
+  aside instead of disabling management. After a key rotation, Fleet still
+  recognizes its earlier edits in the same file.
+- `/fleet-doctor` distinguishes a key that is still loading from a missing one.
+
 ## 0.11.1
 
 - Rewrite the README around LiteLLM integration, Fleet Management and migration. No runtime changes.
