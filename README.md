@@ -144,7 +144,7 @@ Shared skills, tools and metadata load at startup. Failed connections retry with
 
 ### Optional notifications
 
-A compatible Hub can also publish team notices. Use `/fleet-notices` in the terminal or `/fleet-ack <id>` to acknowledge a notice. Immediate desktop and web dialogs are unavailable. Only the notification feed polls periodically, roughly every 90 seconds.
+A compatible Hub can also publish team notices. Use `/fleet-notices` in the terminal or `/fleet-ack <id>` to acknowledge a notice. OpenCode Desktop 2.6.4 and newer shows notices in a dialog after you choose **Enable** once for "Fleet notices". Closing a notice never acknowledges it; one that needs an acknowledgment returns after an hour. Only the notification feed polls periodically, roughly every 90 seconds.
 
 The plugin discovers a same-origin `feed_url` through `/.well-known/fleet-notify`. For a separate feed, set `options.url` or `FLEET_NOTIFY_URL` and select the provider explicitly. `FLEET_NOTIFY_API_KEY` overrides the feed credential only.
 

@@ -7,10 +7,12 @@
   "exports": {
     ".": "./dist/index.js",
     "./tui": "./dist/tui.js",
-    "./rpc": "./dist/rpc.js"
+    "./rpc": "./dist/rpc.js",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "dist",
+    "gui",
     "src",
     "scripts",
     "README.md",

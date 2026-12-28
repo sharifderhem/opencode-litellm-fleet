@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Team notices open as a dialog in OpenCode Desktop 2.6.4 and newer. OpenCode asks once to
+  enable "Fleet notices". A closed notice does not return. One that needs an acknowledgment
+  returns after an hour until it is acknowledged.
+
 ## 0.14.0
 
 - A skill removed from the LiteLLM catalog is also removed from devices at the next start.

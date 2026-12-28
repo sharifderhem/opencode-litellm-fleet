@@ -1,0 +1,9 @@
+# OpenCode asks each user to approve this plugin again whenever a file in this
+# folder changes. Do not bump this version with the npm release.
+id = "fleet-notices"
+name = "Fleet notices"
+version = "1.0.0"
+contract = "1.15"
+entry = "init.js"
+description = "Shows team notices in OpenCode Desktop"
+capabilities = ["server-rpc"]

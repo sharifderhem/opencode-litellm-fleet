@@ -55,6 +55,7 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
 | `src/notifications.ts`, `src/config.ts` | V2 feed client / queue; URL + key discovery (`.well-known/fleet-notify`, options, env) |
 | `src/management/effective.ts` | Which config key OpenCode really uses (native 2.x over 1.x). Management edits and inventory must both go through it |
 | `src/rpc.ts`, `src/tui.ts`, `src/legacy-tui.ts` | Terminal UI bridge and dialogs |
+| `gui/plugin.toml`, `gui/init.js` | Desktop notice dialog (plain JS, not compiled) |
 | `test/*.test.mjs`, `test/all.mjs`, `test/setup.mjs` | Unit tests (`setup.mjs` isolates HOME/XDG and disables the update check) |
 | `scripts/verify-features-host.mjs` | Real OpenCode host check for skills/MCP/startup behavior against a fake gateway |
 | `scripts/verify-host.mjs`, `verify-desktop.mjs`, `desktop-host.cjs` | Real host check for notifications; desktop embedded-server check |
@@ -124,8 +125,11 @@ When fixing a feature, check whether the V1 and V2 copies both need it (`feature
   next clean exit does it.
 - **Provider selection**: the LiteLLM provider must have id `litellm`, or set the plugin option
   `provider`, or match the plugin `url` origin. Otherwise MCP/skills are skipped (visible in `/fleet-doctor`).
-- **No toast path on desktop/web** (OpenCode issue #50984). Notifications there are limited; the log
-  and `/fleet-doctor` still work.
+- **Desktop notices** come from `gui/` (OpenCode's experimental GUI plugin API, desktop 2.6.4+). Older desktops
+  only have the log and `/fleet-doctor`. OpenCode ties the user's approval to a hash of the files in `gui/`, so
+  any change there, even to the version, asks every developer again. Batch such changes. A desktop
+  `RpcAsync` drops a `null` input, so RPC methods it calls must accept `{}`. Headless desktop runs keep
+  approvals and `Store` values in memory only.
 - **V2 synthetic messages** queued with `resume: false` are visible in the terminal only with a `description`.
 - **V1 `/fleet-doctor`** is a config command that asks the model to read a report file, so it costs a
   model turn. V2 posts the report without a model call.
