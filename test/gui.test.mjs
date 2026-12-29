@@ -117,3 +117,11 @@ test('Only web links are shown', async () => {
     assert.equal(w.render().filter(n => n.kind === 'markdown').length, count)
   }
 })
+test('Long notices wrap and scroll instead of being cut off', async () => {
+  const w = open([info]); await settle()
+  const texts = w.render().filter(n => n.kind === 'text')
+  assert.deepEqual(texts.map(n => n.args[0]), ['New model', 'Try it'])
+  for (const n of texts) assert.equal(n.args[1].wrap, true)
+  const body = w.render().find(n => n.kind === 'col' && n.args[0].key === 'body')
+  assert.ok(body.args[0].scrollY && body.args[0].maxH > 0)
+})

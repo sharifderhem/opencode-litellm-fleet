@@ -85,8 +85,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.button({ text, variant, onPress: view.Handler(() => task.spawn(() => finish(acknowledge))) });
             const link = /^https?:\/\/[^\s<>]+$/.test(notice.link || "") ? notice.link : null;
             return ui.col({ w: "full", pad: 20, gap: 16 }, [
-                ui.text(notice.title, { size: 16, weight: "semibold" }),
-                ui.text(notice.body),
+                ui.text(notice.title, { size: 16, weight: "semibold", wrap: true, w: "full" }),
+                ui.col({ key: "body", w: "full", maxH: 320, scrollY: true }, [
+                    ui.text(notice.body, { wrap: true, w: "full" }),
+                ]),
                 link && ui.markdown({ key: "link", source: "[More details](<" + link + ">)" }),
                 ui.row({ w: "full", gap: 8, justify: "end" }, notice.requires_ack
                     ? [button("Later", false, "secondary"), button("Acknowledge", true)]

@@ -152,7 +152,8 @@ npx tsc --noEmit                  # typecheck
 npm run build                     # compile src -> dist
 OPENCODE_BINARY=$(command -v opencode) npm run test:features:host   # real host, fake gateway
 OPENCODE_BINARY=$(command -v opencode) npm run test:host
-npm run test:desktop              # needs OpenCode desktop installed
+npm run test:desktop              # old Electron desktop only; for 2.6+ use its bundled server:
+OPENCODE_BINARY=/usr/share/opencode/opencode-cli npm run test:features:host
 ```
 
 ## Releasing

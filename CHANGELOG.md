@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - Team notices open as a dialog in OpenCode Desktop 2.6.4 and newer. OpenCode asks once to
   enable "Fleet notices". A closed notice does not return. One that needs an acknowledgment
