@@ -534,3 +534,41 @@ test('the Fleet entry is found in whichever single user file holds it', () => {
   assert.equal(fleetFile([doc(['opencode-fleet-notify@latest'], true), doc([])]), undefined)
   assert.equal(fleetFile([doc(['opencode-fleet-notify-extra@latest'])]), undefined)
 })
+
+test('a file with both plugin lists stays manageable', () => {
+  const provider = { litellm: { options: { baseURL: 'https://hub.test/api' } } }
+  const fleet = 'opencode-litellm-fleet@latest'
+  const ok = (config) => trusted({ provider, ...config }, 'https://hub.test')
+  // What `opencode plugin add` leaves behind in an OpenCode 1 file.
+  assert.equal(ok({ plugin: ['personal'], plugins: [fleet] }), true)
+  assert.equal(ok({ plugin: [fleet], plugins: [{ package: 'personal' }] }), true)
+  assert.equal(ok({ plugin: ['opencode-fleet-notify@latest'], plugins: [fleet] }), false)
+  assert.equal(ok({ plugin: [[fleet, { management: false }]], plugins: [] }), false)
+  assert.equal(ok({ plugin: 'personal', plugins: [fleet] }), false)
+  // Two provider maps are fine unless both define the selected provider.
+  assert.equal(ok({ plugins: [fleet], providers: { other: {} } }), true)
+  assert.equal(ok({ plugins: [fleet], providers: provider }), false)
+})
+
+test('plugin actions edit the list that names the plugin', () => {
+  const source = JSON.stringify({ plugin: ['old@1.0.0'], plugins: ['opencode-litellm-fleet@latest'] })
+  const state = { owned: {} }
+  let text = source
+  const run = (name, intent, value, mode = 'managed') => {
+    const result = plan(text, component('plugin', name, intent, value, mode), state)
+    text = result.text
+    return result.status
+  }
+  assert.equal(run('new', 'set', '1.0.0'), 'restart_required')
+  assert.equal(run('old', 'set', '2.0.0', 'force'), 'restart_required')
+  assert.deepEqual(parseConfig(text).plugin, ['old@2.0.0'])
+  assert.equal(JSON.stringify(parseConfig(text).plugins), '["opencode-litellm-fleet@latest",{"package":"new@1.0.0"}]')
+  assert.equal(run('old', 'disable', null), 'restart_required')
+  assert.deepEqual(parseConfig(text).plugin, [])
+  assert.equal(run('old', 'enable', null), 'restart_required')
+  assert.deepEqual(parseConfig(text).plugin, ['old@2.0.0'])
+  text = JSON.stringify({ plugin: ['twice@1.0.0'], plugins: ['twice@1.0.0'] })
+  assert.equal(run('twice', 'set', '2.0.0', 'force'), 'conflict')
+  text = JSON.stringify({ plugin: ['-blocked'], plugins: [] })
+  assert.equal(run('blocked', 'set', '1.0.0'), 'conflict')
+})

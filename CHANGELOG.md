@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.1
+
+- Devices whose OpenCode file has both `plugin` and `plugins` can be managed. `opencode plugin add`
+  creates that layout in files written for OpenCode 1, and Fleet Management did not start there.
+  Changes go to the list that already names the plugin; new plugins go to `plugins`.
+- `provider` and `providers` can also coexist, unless both define the selected provider.
+
 ## 0.15.0
 
 - Team notices open as a dialog in OpenCode Desktop 2.6.4 and newer. OpenCode asks once to

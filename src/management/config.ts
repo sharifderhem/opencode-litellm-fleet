@@ -215,9 +215,10 @@ function trustedLayers(layers: Config[], origin: string, selected: string) {
   let providerFound = false
   let pluginFound = false
   for (const config of layers) {
-    if ((config.plugins && config.plugin) || (config.provider && config.providers)) return false
-    const entries = config.plugin ?? config.plugins ?? []
-    if (!Array.isArray(entries)) return false
+    // OpenCode 2 loads both lists. `opencode plugin add` writes `plugins` next to an older `plugin`.
+    const lists = [config.plugin, config.plugins].filter((list) => list !== undefined && list !== null)
+    if (!lists.every(Array.isArray)) return false
+    const entries = lists.flat() as any[]
     const matching = entries.filter((entry) => {
       const spec = Array.isArray(entry) ? entry[0] : (entry?.package ?? entry)
       return (
@@ -232,7 +233,12 @@ function trustedLayers(layers: Config[], origin: string, selected: string) {
       if (options?.management === false || (options?.provider ?? 'litellm') !== selected) return false
       pluginFound = true
     }
-    const providers = config.provider ?? config.providers
+    // Which definition wins would be a guess when both name the selected provider.
+    const defined = [config.provider, config.providers].filter(
+      (map) => map && typeof map === 'object' && Object.hasOwn(map, selected),
+    )
+    if (defined.length > 1) return false
+    const providers = defined[0]
     if (!providers || typeof providers !== 'object' || !Object.hasOwn(providers, selected)) continue
     const provider = (providers as Record<string, Config>)[selected]
     const base =

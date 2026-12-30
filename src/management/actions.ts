@@ -25,29 +25,32 @@ function plugin(data: Config, op: Operation, owned: unknown): Decision {
     ['opencode-fleet-notify', 'opencode-litellm-fleet', 'node_modules', 'favicon.ico'].includes(name)
   )
     return 'unsupported'
-  if (data.plugins !== undefined && data.plugin !== undefined)
-    return conflict('both plugin and plugins are configured')
-  const key = data.plugins !== undefined ? 'plugins' : 'plugin'
+  // With both lists in the file, edit the one that names the plugin and add new ones to `plugins`.
+  const names = (entry: unknown) => {
+    const id = spec(entry)
+    return typeof id === 'string' && (id === name || id.startsWith(name + '@'))
+  }
+  const both = data.plugins !== undefined && data.plugin !== undefined
+  if (both && !(Array.isArray(data.plugins) && Array.isArray(data.plugin)))
+    return conflict('plugin or plugins is not a list')
+  const older = both && (data.plugin as unknown[]).some(names)
+  if (older && (data.plugins as unknown[]).some(names)) return conflict('the plugin is listed more than once')
+  const saved = object(owned) ? owned.disabled : undefined
+  const restored = both && saved && object(owned) && owned.key === 'plugin'
+  const key = data.plugins !== undefined && !older && !restored ? 'plugins' : 'plugin'
   const list = data[key] === undefined ? [] : data[key]
   if (!Array.isArray(list)) return conflict(key + ' is not a list')
-  const matches = list.flatMap((p, i) => {
-    const id = spec(p)
-    return typeof id === 'string' && (id === name || id.startsWith(name + '@')) ? [i] : []
-  })
+  const matches = list.flatMap((p, i) => (names(p) ? [i] : []))
   if (matches.length > 1) return conflict('the plugin is listed more than once')
   const index = matches[0] ?? -1
   const current = list[index]
-  const saved = object(owned) ? owned.disabled : undefined
   // OpenCode 2 unloads a plugin when a later "-name" or wildcard entry matches it.
-  const removed =
-    current !== undefined &&
-    list
-      .slice(index + 1)
-      .some(
-        (p) =>
-          typeof p === 'string' &&
-          (p === '-*' || p === '-' + name || (/^-.+\.\*$/.test(p) && name.startsWith(p.slice(1, -1)))),
-      )
+  const unloads = (p: unknown) =>
+    typeof p === 'string' &&
+    (p === '-*' || p === '-' + name || (/^-.+\.\*$/.test(p) && name.startsWith(p.slice(1, -1))))
+  // Across two lists the order is not ours to assume, so any such entry in the other one counts.
+  const other = both ? (data[key === 'plugins' ? 'plugin' : 'plugins'] as unknown[]) : []
+  const removed = (current !== undefined && list.slice(index + 1).some(unloads)) || other.some(unloads)
   const isManaged = typeof owned === 'string' && owned === JSON.stringify(current)
   const append = (entry: unknown): Edit => ({
     path: data[key] === undefined ? [key] : [key, -1],
